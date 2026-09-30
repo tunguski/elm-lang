@@ -4,7 +4,8 @@
 [![Example gallery](https://img.shields.io/badge/gallery-tunguski.github.io%2Felm--lang-5fabdc)](https://tunguski.github.io/elm-lang/)
 
 An implementation of the [Elm](https://elm-lang.org) language in Java 25, built around
-**GraalVM Truffle**. It has one front end (lexer + parser) feeding **four backends**:
+**GraalVM Truffle**. It has one front end (lexer + parser) feeding **four execution backends**, plus
+a fifth that emits a front-end project rather than running anything:
 
 1. **JIT interpreter** — a Truffle language: the AST is compiled to a tree of `Node`s rooted at
    `RootCallTarget`s, so on GraalVM the Graal compiler partial-evaluates hot functions into
@@ -29,9 +30,14 @@ An implementation of the [Elm](https://elm-lang.org) language in Java 25, built 
    **currying** (a closure chain applied one argument at a time via `call_ref`), and destructuring
    parameters.
 
+5. **TypeScript compiler** — emits a Vite project of typed `.ts` modules that renders through
+   **React**, **Mithril** or **Angular** (`elm ts Main.elm -o web --framework react`). One compiler:
+   the framework is a runtime swap, not a second code generator, so the generated application code is
+   byte-identical for all three. See **[docs/ts-backend.md](docs/ts-backend.md)**.
+
 See **[docs/backends.md](docs/backends.md)** for how the backends compare and when to use each.
 
-All four share one value model and are **differential-tested** against each other (including
+All five share one value model; the four execution backends are **differential-tested** against each other (including
 property-based testing over randomly generated expressions — extended to a fifth path, the **WasmGC**
 backend, over the fragment it supports — and a non-trivial records/lists/closures "task summary" core
 that must agree on all four). A flagship **TodoMVC** app

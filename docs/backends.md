@@ -1,6 +1,6 @@
 # Backends
 
-One front end (lexer + parser + Hindley–Milner type checker) feeds **five** execution backends. They
+One front end (lexer + parser + Hindley–Milner type checker) feeds **six** backends — five that execute Elm, and one that emits a front-end project for another toolchain to build. They
 share a single value model and are kept honest by [cross-backend differential
 tests](../src/test/java/pl/matsuo/elm/DifferentialPropertyTest.java). This guide compares them: what
 each runs, how to invoke it, and when to reach for it. See also the
@@ -15,9 +15,14 @@ each runs, how to invoke it, and when to reach for it. See also the
 | **JavaScript** | `make` / `js` (`-o out.js` / HTML) | the full language | the browser: virtual-DOM, Random/Http/Time/Task/File, WebGL | shipping apps to the web |
 | **WASM (linear memory)** | `wasm` (`-o out.wasm`) | a broad runtime subset (below) | none (pure compute) | portable numeric/list/record/string compute |
 | **WasmGC** | `bench`, differential tests (library code path `WasmGc`) | a broad subset on GC refs | none | GC-managed structured compute without manual memory |
+| **TypeScript** | `ts` (`-o dir` `--framework react|mithril|angular`) | the full language | the framework, plus Http/Json/Task/Time/Random/Navigation | emitting a maintainable front-end project, not a bundle |
 
-All five are exercised together by `elm bench` (fib, list-fold, record-update) and the differential
+The five executing backends are exercised together by `elm bench` (fib, list-fold, record-update) and the differential
 property suite.
+
+The TypeScript backend is the odd one out: it does not run Elm, it emits a project for npm and Vite
+to build. See **[the TypeScript backend](ts-backend.md)** for how its one compiler covers three
+frameworks.
 
 ## Truffle interpreter (the reference)
 

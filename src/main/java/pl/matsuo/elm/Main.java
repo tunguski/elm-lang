@@ -58,6 +58,7 @@ import pl.matsuo.elm.runtime.ElmData;
       Run.class,
       Js.class,
       Make.class,
+      Ts.class,
       Eval.class,
       Bytecode.class,
       Script.class,

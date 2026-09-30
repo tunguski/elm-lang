@@ -121,6 +121,117 @@ final class Js implements Callable<Integer> {
   }
 
   @Command(
+      name = "ts",
+      description = "Compile a project to a front-end framework app (TypeScript/JavaScript + Vite).",
+      footerHeading = "%nExamples:%n",
+      footer = {
+        "  elm ts Main.elm -o web                      # -> a React + TypeScript + Vite project",
+        "  elm ts --project . -o web                   # compile an elm.json project and its deps",
+        "  elm ts Main.elm -o web --framework mithril  # the same app, rendered by Mithril",
+        "  elm ts Main.elm -o web --lang js            # emit plain JavaScript app modules",
+      })
+final class Ts implements Callable<Integer> {
+    @Parameters(arity = "0..*", description = "The .elm entry file (plus any sibling modules); omit with --project.")
+    List<Path> files;
+
+    @Option(
+        names = {"-o", "--output"},
+        description = "Directory to write the generated project into (default: web).")
+    Path output = Path.of("web");
+
+    @Option(
+        names = "--framework",
+        description = "Front-end framework to render through: react (default), mithril or angular.")
+    String framework = "react";
+
+    @Option(names = "--lang", description = "Emit app modules as ts (default) or js.")
+    String lang = "ts";
+
+    @Option(names = "--name", description = "The generated package's name (default: the entry module).")
+    String name;
+
+    @Option(
+        names = "--main",
+        description =
+            "Module whose `main` is the program to mount (default: the last one defining `main`). "
+                + "Needed when a project has more than one.")
+    String mainModule;
+
+    @Option(
+        names = "--project",
+        description =
+            "An elm.json (or its directory): compile the project's local modules plus its installed "
+                + "dependencies' sources, instead of explicit files.")
+    Path project;
+
+    @Option(
+        names = "--registry",
+        description = "Package cache for dependency sources (default: $ELM_REGISTRY or ~/.elm/registry).")
+    Path registry;
+
+    @Option(names = "--no-check", description = "Skip the type check before compiling.")
+    boolean noCheck;
+
+    @Override
+    public Integer call() throws IOException {
+      List<String> sources = new ArrayList<>();
+      if (project != null) {
+        Path reg = registry != null ? registry : pl.matsuo.elm.pkg.Installer.defaultRegistryRoot();
+        sources.addAll(pl.matsuo.elm.project.ProjectLoader.loadSources(project, reg, false));
+      }
+      if (files != null) {
+        for (Path p : files) {
+          sources.add(Files.readString(p));
+        }
+      }
+      if (sources.isEmpty()) {
+        System.out.println("elm ts: nothing to compile — pass a .elm file or --project");
+        return 1;
+      }
+      if (!noCheck && Main.typeError(sources.toArray(new String[0])) instanceof String msg) {
+        System.out.println(pl.matsuo.elm.util.Ansi.error("Type error:", msg));
+        return 1;
+      }
+
+      var target = pl.matsuo.elm.codegen.ts.FrameworkTarget.of(framework);
+      var language =
+          lang.equalsIgnoreCase("js")
+              ? pl.matsuo.elm.codegen.ts.TsPrinter.Lang.JS
+              : pl.matsuo.elm.codegen.ts.TsPrinter.Lang.TS;
+      var built =
+          pl.matsuo.elm.codegen.ts.TsProject.build(
+              sources,
+              new pl.matsuo.elm.codegen.ts.TsProject.Options(
+                  language, target, appName(sources), mainModule));
+      pl.matsuo.elm.codegen.ts.TsProject.write(built, output);
+
+      System.out.println(
+          "Wrote "
+              + built.files().size()
+              + " files to "
+              + output
+              + " ("
+              + framework
+              + ", "
+              + lang
+              + ", entry "
+              + built.rootModule()
+              + ")");
+      System.out.println("Next: cd " + output + " && npm install && npm run dev");
+      return 0;
+    }
+
+    /** The npm package name: what was asked for, else the entry module lower-cased. */
+    private String appName(List<String> sources) {
+      if (name != null) {
+        return name;
+      }
+      String module = pl.matsuo.elm.parser.Parser.parseModule(sources.get(sources.size() - 1)).name();
+      return module.toLowerCase(java.util.Locale.ROOT).replace('.', '-');
+    }
+  }
+
+  @Command(
       name = "make",
       description = "Compile a program to a deployable artifact (HTML page, or a .js bundle).",
       footerHeading = "%nExamples:%n",
