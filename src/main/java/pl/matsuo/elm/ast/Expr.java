@@ -51,6 +51,18 @@ public sealed interface Expr {
   /** {@code .field} as a function. */
   record Accessor(String field, Position pos) implements Expr {}
 
+  /** {@code #field} as a row-polymorphic named field lens ({@code --ext=generics}). */
+  record FieldLens(String field, Position pos) implements Expr {}
+
+  /** {@code derive Protocol Type [using [...]]} ({@code --ext=generics}). */
+  record Derive(
+      String protocolModule,
+      String protocolName,
+      Type targetType,
+      List<Expr> usingExprs,
+      Position pos)
+      implements Expr {}
+
   /** Curried function application {@code fn arg}. */
   record App(Expr fn, Expr arg, Position pos) implements Expr {}
 

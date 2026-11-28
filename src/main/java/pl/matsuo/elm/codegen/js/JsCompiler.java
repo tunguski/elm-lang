@@ -177,6 +177,23 @@ public final class JsCompiler {
     return Js.lines(JsRuntime.SOURCE, c.declarations(), Js.printShow(Js.local("main"))) + "\n";
   }
 
+  /** Full program with opt-in language extensions ({@code --ext=generics}). */
+  public static String moduleProgram(String source, pl.matsuo.elm.config.Extensions extensions) {
+    if (extensions == null || extensions.isStandard()) {
+      return moduleProgram(source);
+    }
+    List<Module> modules =
+        pl.matsuo.elm.generics.GenericElaborator.elaborateSources(List.of(source), extensions);
+    if (modules.size() == 1) {
+      JsCompiler c = new JsCompiler(modules.get(0));
+      return Js.lines(JsRuntime.SOURCE, c.declarations(), Js.printShow(Js.local("main"))) + "\n";
+    }
+    Map<String, ModuleInfo> scope = buildScope(modules);
+    String mainId = Js.qualifiedId(sanitizeTag(entryModule(modules).name()), "main");
+    return Js.lines(JsRuntime.SOURCE, JsRuntime.DOM, compileModules(modules, scope), Js.printShow(mainId))
+        + "\n";
+  }
+
   /** The compiled program ({@code code}) and a Source Map v3 ({@code map}) tying it to the source. */
   public record Mapped(String code, String map) {}
 
@@ -259,14 +276,27 @@ public final class JsCompiler {
    * {@code main} is mounted. The entry is the module defining {@code main} (else the last source).
    */
   public static String appBundleProject(String... sources) {
-    List<Module> modules = new ArrayList<>();
-    for (String s : pl.matsuo.elm.interp.BundledLibs.resolve(List.of(sources))) {
-      modules.add(Parser.parseModule(s));
-    }
+    return appBundleProject(pl.matsuo.elm.config.Extensions.STANDARD, sources);
+  }
+
+  /** Browser app bundle for a multi-module project with opt-in language extensions ({@code --ext=generics}). */
+  public static String appBundleProject(
+      pl.matsuo.elm.config.Extensions extensions, String... sources) {
+    List<Module> modules =
+        pl.matsuo.elm.generics.GenericElaborator.elaborateSources(List.of(sources), extensions);
     Map<String, ModuleInfo> scope = buildScope(modules);
     String mainId = Js.qualifiedId(sanitizeTag(entryModule(modules).name()), "main");
     return Js.lines(JsRuntime.SOURCE, JsRuntime.DOM, compileModules(modules, scope), Js.mount(mainId))
         + "\n";
+  }
+
+  /** Kernel + DOM runtime + elaborated declarations for a project with extensions (for Node tests). */
+  public static String declarationsScriptWithDomProject(
+      pl.matsuo.elm.config.Extensions extensions, String... sources) {
+    List<Module> modules =
+        pl.matsuo.elm.generics.GenericElaborator.elaborateSources(List.of(sources), extensions);
+    Map<String, ModuleInfo> scope = buildScope(modules);
+    return Js.lines(JsRuntime.SOURCE, JsRuntime.DOM, compileModules(modules, scope));
   }
 
   /**
@@ -779,6 +809,12 @@ public final class JsCompiler {
       case Expr.RecordUpdate u -> compileRecordUpdate(u);
       case Expr.RecordAccess a -> Js.index(Js.paren(compile(a.target())), Js.str(a.field()));
       case Expr.Accessor a -> Js.paren(Js.arrow("r", Js.index("r", Js.str(a.field()))));
+      case Expr.FieldLens fl ->
+          throw new IllegalStateException(
+              "Field lens '#" + fl.field() + "' must be elaborated before JS compilation");
+      case Expr.Derive d ->
+          throw new IllegalStateException(
+              "Derive '" + d.protocolName() + "' must be elaborated before JS compilation");
       case Expr.App app -> compileApp(app);
       case Expr.BinOp b ->
           pl.matsuo.elm.interp.Operators.isBuiltin(b.op())

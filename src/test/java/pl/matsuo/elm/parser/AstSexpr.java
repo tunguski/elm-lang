@@ -31,6 +31,8 @@ public final class AstSexpr {
         case Decl.Union u -> sb.append("type ").append(u.name()).append('/').append(u.variants().size()).append('\n');
         case Decl.TypeAlias a -> sb.append("alias ").append(a.name()).append('\n');
         case Decl.Port p -> sb.append("port ").append(p.name()).append('\n');
+        case Decl.Protocol pr -> sb.append("protocol ").append(pr.name()).append('\n');
+        case Decl.Instance inst -> sb.append("instance ").append(inst.protocolName()).append('\n');
         case Decl.Destructure de -> sb.append("destr ").append(showPat(de.pattern())).append(" = ").append(show(de.body())).append('\n');
       }
     }
@@ -68,6 +70,8 @@ public final class AstSexpr {
               + "}";
       case Expr.RecordAccess a -> show(a.target()) + "." + a.field();
       case Expr.Accessor a -> "." + a.field();
+      case Expr.FieldLens fl -> "#" + fl.field();
+      case Expr.Derive d -> "(derive " + d.protocolName() + ")";
       case Expr.App app -> "(" + show(app.fn()) + " " + show(app.arg()) + ")";
       case Expr.BinOp b -> "(" + b.op() + " " + show(b.left()) + " " + show(b.right()) + ")";
       case Expr.Negate n -> "(neg " + show(n.operand()) + ")";

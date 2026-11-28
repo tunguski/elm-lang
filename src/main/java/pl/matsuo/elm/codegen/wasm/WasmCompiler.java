@@ -122,6 +122,13 @@ public final class WasmCompiler {
    * WASM backend can join the recursive benchmark and differential tests.
    */
   public static byte[] moduleFromSource(String source) {
+    return moduleFromSource(source, pl.matsuo.elm.config.Extensions.STANDARD);
+  }
+
+  public static byte[] moduleFromSource(String source, pl.matsuo.elm.config.Extensions extensions) {
+    if (extensions != null && extensions.generics()) {
+      return moduleFromSources(List.of(source), extensions);
+    }
     pl.matsuo.elm.ast.Module parsed = pl.matsuo.elm.parser.Parser.parseModule(source);
     pl.matsuo.elm.ast.Module folded =
         new pl.matsuo.elm.ast.Module(
@@ -138,10 +145,17 @@ public final class WasmCompiler {
    * what lets the WASM backend run code that imports other modules / installed packages.
    */
   public static byte[] moduleFromSources(List<String> sources) {
-    List<pl.matsuo.elm.ast.Module> modules = new ArrayList<>();
+    return moduleFromSources(sources, pl.matsuo.elm.config.Extensions.STANDARD);
+  }
+
+  public static byte[] moduleFromSources(
+      List<String> sources, pl.matsuo.elm.config.Extensions extensions) {
+    List<pl.matsuo.elm.ast.Module> modules =
+        extensions != null && extensions.generics()
+            ? pl.matsuo.elm.generics.GenericElaborator.elaborateSources(sources, extensions)
+            : sources.stream().map(pl.matsuo.elm.parser.Parser::parseModule).toList();
     boolean prelude = false;
     for (String s : sources) {
-      modules.add(pl.matsuo.elm.parser.Parser.parseModule(s));
       prelude |= wantsPrelude(s);
     }
     return compileModules(modules, prelude);

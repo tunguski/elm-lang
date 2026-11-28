@@ -45,6 +45,7 @@ public enum TokenType {
   DOT, // .
   DOTDOT, // ..
   UNDERSCORE, // _
+  HASH, // # (for #field lens syntax under --ext=generics)
 
   // Any other run of operator characters (+, -, *, |>, ::, ==, ...)
   OPERATOR,

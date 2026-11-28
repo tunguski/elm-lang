@@ -194,6 +194,12 @@ public final class BytecodeCompiler {
         c.add(Instr.of(Op.ACCESS, a.field()));
       }
       case Expr.Accessor a -> c.add(Instr.of(Op.PUSH_ACCESSOR, a.field()));
+      case Expr.FieldLens fl ->
+          throw new IllegalStateException(
+              "Field lens '#" + fl.field() + "' must be elaborated before bytecode compilation");
+      case Expr.Derive d ->
+          throw new IllegalStateException(
+              "Derive '" + d.protocolName() + "' must be elaborated before bytecode compilation");
       case Expr.App app -> {
         compile(c, app.fn());
         compile(c, app.arg());

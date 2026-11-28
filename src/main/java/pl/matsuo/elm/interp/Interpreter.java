@@ -73,6 +73,16 @@ public final class Interpreter {
     return new Interpreter(Parser.parseModule(source));
   }
 
+  /** Loads a module with opt-in language extensions (e.g. {@code --ext=generics}), elaborating to plain Elm first. */
+  public static Interpreter load(String source, pl.matsuo.elm.config.Extensions extensions) {
+    if (extensions == null || extensions.isStandard()) {
+      return load(source);
+    }
+    java.util.List<Module> modules =
+        pl.matsuo.elm.generics.GenericElaborator.elaborateSources(java.util.List.of(source), extensions);
+    return new Interpreter(modules.get(modules.size() - 1));
+  }
+
   /** Loads with execution coverage tracking of top-level definitions (see {@link #coverageReport}). */
   public static Interpreter loadWithCoverage(String source) {
     return new Interpreter(Parser.parseModule(source), true);

@@ -50,6 +50,12 @@ public final class Compiler {
       case Expr.RecordUpdate u -> compileRecordUpdate(u);
       case Expr.RecordAccess a -> new Nodes.Access(compile(a.target()), a.field());
       case Expr.Accessor a -> new Nodes.Accessor(a.field());
+      case Expr.FieldLens fl ->
+          throw new IllegalStateException(
+              "Field lens '#" + fl.field() + "' must be elaborated before compilation");
+      case Expr.Derive d ->
+          throw new IllegalStateException(
+              "Derive '" + d.protocolName() + "' must be elaborated before compilation");
       case Expr.App app -> compileApp(app);
       case Expr.BinOp b ->
           Operators.isBuiltin(b.op())

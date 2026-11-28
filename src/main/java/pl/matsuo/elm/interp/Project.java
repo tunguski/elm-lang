@@ -31,24 +31,40 @@ public final class Project {
   private final java.util.Set<String> covered = new java.util.HashSet<>();
 
   private Project(List<String> sources) {
-    this(sources, null);
+    this(sources, null, pl.matsuo.elm.config.Extensions.STANDARD);
   }
 
   private Project(List<String> rawSources, java.util.Set<String> tracked) {
+    this(rawSources, tracked, pl.matsuo.elm.config.Extensions.STANDARD);
+  }
+
+  private Project(
+      List<String> rawSources,
+      java.util.Set<String> tracked,
+      pl.matsuo.elm.config.Extensions extensions) {
     this.tracked = tracked;
-    // Pull in any imported pure bundled libraries (List.Extra, Maybe.Extra, Hex, …) the caller
-    // didn't supply, so they can be imported without special wiring.
-    List<String> sources = BundledLibs.resolve(rawSources);
-    // Gather every module's `infix` operator declarations first, so a custom operator defined in one
-    // module parses with its declared precedence wherever it's used across the project.
-    Map<String, int[]> projectFixities = new HashMap<>();
-    for (String source : sources) {
-      projectFixities.putAll(Parser.scanFixities(source));
-    }
-    for (String source : sources) {
-      Module module = Parser.parseModule(source, projectFixities);
-      checkUniqueTopLevel(module);
-      modules.put(module.name(), module);
+    if (extensions != null && extensions.generics()) {
+      List<Module> elaborated =
+          pl.matsuo.elm.generics.GenericElaborator.elaborateSources(rawSources, extensions);
+      for (Module module : elaborated) {
+        checkUniqueTopLevel(module);
+        modules.put(module.name(), module);
+      }
+    } else {
+      // Pull in any imported pure bundled libraries (List.Extra, Maybe.Extra, Hex, …) the caller
+      // didn't supply, so they can be imported without special wiring.
+      List<String> sources = BundledLibs.resolve(rawSources);
+      // Gather every module's `infix` operator declarations first, so a custom operator defined in one
+      // module parses with its declared precedence wherever it's used across the project.
+      Map<String, int[]> projectFixities = new HashMap<>();
+      for (String source : sources) {
+        projectFixities.putAll(Parser.scanFixities(source));
+      }
+      for (String source : sources) {
+        Module module = Parser.parseModule(source, projectFixities);
+        checkUniqueTopLevel(module);
+        modules.put(module.name(), module);
+      }
     }
 
     Map<String, Integer> preludeCtorArity = Prelude.defaultCtorArity();
@@ -102,6 +118,11 @@ public final class Project {
 
   public static Project load(String... sources) {
     return new Project(List.of(sources));
+  }
+
+  /** Loads a project with opt-in language extensions (e.g. {@code --ext=generics}). */
+  public static Project load(pl.matsuo.elm.config.Extensions extensions, String... sources) {
+    return new Project(List.of(sources), null, extensions);
   }
 
   /** Loads with coverage tracking of the top-level functions in {@code trackedModules}. */

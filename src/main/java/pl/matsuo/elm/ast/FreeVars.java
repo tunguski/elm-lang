@@ -74,6 +74,7 @@ public final class FreeVars {
       case Expr.Record r -> r.fields().forEach(f -> collectQualified(f.value(), out));
       case Expr.RecordAccess a -> collectQualified(a.target(), out);
       case Expr.RecordUpdate u -> u.fields().forEach(f -> collectQualified(f.value(), out));
+      case Expr.Derive d -> d.usingExprs().forEach(x -> collectQualified(x, out));
       default -> {}
     }
   }
@@ -143,6 +144,7 @@ public final class FreeVars {
         }
         u.fields().forEach(fld -> addFree(fld.value(), bound, out));
       }
+      case Expr.Derive d -> d.usingExprs().forEach(x -> addFree(x, bound, out));
       default -> {}
     }
   }

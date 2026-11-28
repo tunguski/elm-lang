@@ -29,7 +29,12 @@ public final class Formatter {
 
   /** Formats Elm module source. */
   public static String format(String source) {
-    Module m = Parser.parseModule(source);
+    return format(source, pl.matsuo.elm.config.Extensions.STANDARD);
+  }
+
+  /** Formats Elm module source with the given language extensions enabled. */
+  public static String format(String source, pl.matsuo.elm.config.Extensions extensions) {
+    Module m = Parser.parseModule(source, extensions);
     List<Lexer.Comment> comments = new ArrayList<>(Lexer.comments(source));
     comments.sort(Comparator.comparingInt(Lexer.Comment::line));
     int[] idx = {0};
@@ -129,6 +134,31 @@ public final class Formatter {
       for (Lexer.Comment c : trailing) {
         sb.append(c.text()).append("\n");
       }
+    }
+    return sb.toString();
+  }
+
+  /** Formats a parsed or elaborated {@link Module} AST directly into elm-format style source (used by {@code elm expand}). */
+  public static String formatModule(Module m) {
+    StringBuilder sb = new StringBuilder();
+    sb.append("module ").append(m.name()).append(" exposing (").append(exposing(m.exposing()))
+        .append(")\n");
+    List<Module.Import> imports = new ArrayList<>(m.imports());
+    imports.sort((a, b) -> a.module().compareTo(b.module()));
+    if (!imports.isEmpty()) {
+      sb.append("\n");
+      for (Module.Import imp : imports) {
+        StringBuilder head = new StringBuilder("import ").append(imp.module());
+        imp.alias().ifPresent(a -> head.append(" as ").append(a));
+        if (imp.exposing().open() || !imp.exposing().names().isEmpty()) {
+          sb.append(head).append(" exposing (").append(exposing(imp.exposing())).append(")\n");
+        } else {
+          sb.append(head).append("\n");
+        }
+      }
+    }
+    for (Decl d : m.decls()) {
+      sb.append("\n\n").append(declaration(d)).append("\n");
     }
     return sb.toString();
   }
@@ -321,6 +351,30 @@ public final class Formatter {
             sb.append("\n");
           }
         }
+        yield sb.toString();
+      }
+      case Decl.Protocol pr -> {
+        String params = pr.params().isEmpty() ? "" : " " + String.join(" ", pr.params());
+        StringBuilder sb = new StringBuilder("protocol " + pr.name() + params + " where");
+        for (String a : pr.assocTypes()) {
+          sb.append("\n    type ").append(a);
+        }
+        pr.methods().forEach((k, v) -> sb.append("\n    ").append(k).append(" : ").append(type(v, false)));
+        pr.hooks().forEach((k, v) -> sb.append("\n    ").append(k).append(" = ").append(Pretty.expr(v, 0, 4)));
+        yield sb.toString();
+      }
+      case Decl.Instance inst -> {
+        String proto =
+            inst.protocolModule() == null
+                ? inst.protocolName()
+                : inst.protocolModule() + "." + inst.protocolName();
+        String head = "instance " + proto + " " + type(inst.targetType(), true);
+        if (inst.value().isPresent()) {
+          yield head + " =\n    " + Pretty.expr(inst.value().get(), 0, 4);
+        }
+        StringBuilder sb = new StringBuilder(head + " where");
+        inst.assocTypes().forEach((k, v) -> sb.append("\n    type ").append(k).append(" = ").append(type(v, false)));
+        inst.members().forEach((k, v) -> sb.append("\n    ").append(k).append(" = ").append(Pretty.expr(v, 0, 4)));
         yield sb.toString();
       }
       default -> d.toString();

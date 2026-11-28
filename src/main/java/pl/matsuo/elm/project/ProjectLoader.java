@@ -57,6 +57,23 @@ public final class ProjectLoader {
     return loadSources(elmJsonOrDir, Installer.defaultRegistryRoot());
   }
 
+  /** Reads opt-in language extensions declared in {@code elm.json} (default: standard Elm). */
+  public static pl.matsuo.elm.config.Extensions loadExtensions(Path elmJsonOrDir) {
+    if (elmJsonOrDir == null) {
+      return pl.matsuo.elm.config.Extensions.STANDARD;
+    }
+    Path elmJson =
+        Files.isDirectory(elmJsonOrDir) ? elmJsonOrDir.resolve("elm.json") : elmJsonOrDir;
+    if (!Files.exists(elmJson)) {
+      return pl.matsuo.elm.config.Extensions.STANDARD;
+    }
+    try {
+      return ElmJson.parse(Files.readString(elmJson, StandardCharsets.UTF_8)).extensions();
+    } catch (Exception e) {
+      return pl.matsuo.elm.config.Extensions.STANDARD;
+    }
+  }
+
   /** Accepts a path to an {@code elm.json} file or a directory containing one, plus the cache root. */
   public static List<String> loadSources(Path elmJsonOrDir, Path registryRoot) {
     return loadSources(elmJsonOrDir, registryRoot, false);

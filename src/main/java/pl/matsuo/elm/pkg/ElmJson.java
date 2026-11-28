@@ -76,6 +76,21 @@ public final class ElmJson {
     return direct;
   }
 
+  /** Opt-in language extensions declared under {@code "extensions": [...]} (default: standard Elm). */
+  public pl.matsuo.elm.config.Extensions extensions() {
+    Object raw = root.get("extensions");
+    if (raw instanceof java.util.List<?> list) {
+      java.util.List<String> names = new java.util.ArrayList<>();
+      for (Object item : list) {
+        if (item != null) {
+          names.add(String.valueOf(item));
+        }
+      }
+      return pl.matsuo.elm.config.Extensions.fromList(names);
+    }
+    return pl.matsuo.elm.config.Extensions.STANDARD;
+  }
+
   public Map<String, Version> indirect() {
     return indirect;
   }

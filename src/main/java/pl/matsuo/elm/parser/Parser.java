@@ -10,6 +10,7 @@ import pl.matsuo.elm.ast.Expr;
 import pl.matsuo.elm.ast.Module;
 import pl.matsuo.elm.ast.Pattern;
 import pl.matsuo.elm.ast.Type;
+import pl.matsuo.elm.config.Extensions;
 import pl.matsuo.elm.error.ElmSyntaxError;
 import pl.matsuo.elm.error.ElmSyntaxErrors;
 import pl.matsuo.elm.error.Position;
@@ -36,16 +37,18 @@ public final class Parser {
    * with {@code infix} (pre-scanned up front so a use before its declaration still parses right).
    * The fixity table and the project pre-scan live in {@link OperatorFixities}. */
   private final Map<String, OperatorFixities.Fixity> fixities;
+  private final Extensions extensions;
 
   private Parser(List<Token> tokens) {
-    this(tokens, Map.of());
+    this(tokens, Map.of(), Extensions.STANDARD);
   }
 
   /** {@code seed} carries fixities declared in *other* modules of the same project (op -> {prec,
    * assoc} where assoc is 0=left, 1=right, 2=non), so cross-module custom operators parse with their
    * declared precedence. The module's own {@code infix} declarations are layered on top. */
-  private Parser(List<Token> tokens, Map<String, int[]> seed) {
+  private Parser(List<Token> tokens, Map<String, int[]> seed, Extensions extensions) {
     this.tokens = tokens;
+    this.extensions = extensions == null ? Extensions.STANDARD : extensions;
     this.fixities = OperatorFixities.initial(seed);
     scanInfixDeclarations();
   }
@@ -66,18 +69,31 @@ public final class Parser {
   // --- public entry points ----------------------------------------------
 
   public static Module parseModule(String source) {
-    return new Parser(Lexer.tokenize(source)).parseModuleInternal();
+    return parseModule(source, Map.of(), Extensions.STANDARD);
+  }
+
+  public static Module parseModule(String source, Extensions extensions) {
+    return parseModule(source, Map.of(), extensions);
   }
 
   /** Parses a module given the fixities declared elsewhere in the project (see {@link #scanFixities}),
    * so an operator defined in one module parses with its declared precedence in another. */
   public static Module parseModule(String source, Map<String, int[]> projectFixities) {
-    return new Parser(Lexer.tokenize(source), projectFixities).parseModuleInternal();
+    return parseModule(source, projectFixities, Extensions.STANDARD);
+  }
+
+  public static Module parseModule(
+      String source, Map<String, int[]> projectFixities, Extensions extensions) {
+    return new Parser(Lexer.tokenize(source), projectFixities, extensions).parseModuleInternal();
   }
 
   /** Parses a single expression (used by tests and the REPL). */
   public static Expr parseExpression(String source) {
-    Parser parser = new Parser(Lexer.tokenize(source));
+    return parseExpression(source, Extensions.STANDARD);
+  }
+
+  public static Expr parseExpression(String source, Extensions extensions) {
+    Parser parser = new Parser(Lexer.tokenize(source), Map.of(), extensions);
     Expr e = parser.parseExpr();
     parser.expect(TokenType.EOF, "end of input");
     return e;
@@ -360,14 +376,27 @@ public final class Parser {
     return switch (peek().type()) {
       case KW_TYPE -> parseTypeDecl(pos);
       case KW_PORT -> parsePortDecl(pos);
-      case LOWER ->
-          // `infix <assoc> <prec> (<op>) = <function>` declares a custom operator (fixity already
-          // recorded by the pre-scan); bind the operator name to its implementing function.
-          (peek().text().equals("infix")
-                  && peek(1).type() == TokenType.LOWER
-                  && peek(2).type() == TokenType.INT)
-              ? parseInfixDecl(pos)
-              : parseValueOrAnnotation(pos);
+      case LOWER -> {
+        if (!allowDestructure
+            && peek().text().equals("protocol")
+            && peek(1).type() == TokenType.UPPER) {
+          extensions.requireGenerics(pos, "'protocol' declaration");
+          yield parseProtocolDecl(pos);
+        }
+        if (!allowDestructure
+            && peek().text().equals("instance")
+            && peek(1).type() == TokenType.UPPER) {
+          extensions.requireGenerics(pos, "'instance' declaration");
+          yield parseInstanceDecl(pos);
+        }
+        // `infix <assoc> <prec> (<op>) = <function>` declares a custom operator (fixity already
+        // recorded by the pre-scan); bind the operator name to its implementing function.
+        yield (peek().text().equals("infix")
+                && peek(1).type() == TokenType.LOWER
+                && peek(2).type() == TokenType.INT)
+            ? parseInfixDecl(pos)
+            : parseValueOrAnnotation(pos);
+      }
       default -> {
         // A user/package-defined infix operator definition: `(op) a b = …` or `(op) : Type`.
         if (check(TokenType.LPAREN)
@@ -474,6 +503,91 @@ public final class Parser {
     return new Decl.Port(name, parseType(), pos);
   }
 
+  /**
+   * Parses {@code protocol Name a where ...} ({@code --ext=generics}). Inside {@code where}, each
+   * indented line is one of:
+   *
+   * <ul>
+   *   <li>{@code type AssocName} — an associated type
+   *   <li>{@code methodName : Type} — a protocol member signature
+   *   <li>{@code hookName = expr} — a structural derivation hook
+   * </ul>
+   */
+  private Decl parseProtocolDecl(Position pos) {
+    expect(TokenType.LOWER, "protocol");
+    String name = expect(TokenType.UPPER, "protocol name").text();
+    List<String> params = new ArrayList<>();
+    while (continues() && check(TokenType.LOWER)) {
+      params.add(advance().text());
+    }
+    List<String> assocTypes = new ArrayList<>();
+    java.util.Map<String, Type> methods = new java.util.LinkedHashMap<>();
+    java.util.Map<String, Expr> hooks = new java.util.LinkedHashMap<>();
+    if (match(TokenType.KW_WHERE)) {
+      int blockCol = peek().col();
+      if (blockCol <= indent) {
+        throw error("Expected an indented protocol body after 'where'");
+      }
+      while (!check(TokenType.EOF) && !(atNewLine() && peek().col() < blockCol)) {
+        if (check(TokenType.KW_TYPE)) {
+          advance();
+          assocTypes.add(expect(TokenType.UPPER, "associated type name").text());
+        } else {
+          String member = expect(TokenType.LOWER, "protocol member or hook name").text();
+          if (match(TokenType.COLON)) {
+            methods.put(member, withIndent(blockCol, this::parseType));
+          } else {
+            expect(TokenType.EQUALS, "'=' or ':'");
+            hooks.put(member, withIndent(blockCol, this::parseExpr));
+          }
+        }
+        if (check(TokenType.EOF) || (atNewLine() && peek().col() < blockCol)) {
+          break;
+        }
+      }
+    }
+    return new Decl.Protocol(name, params, assocTypes, methods, hooks, pos);
+  }
+
+  /**
+   * Parses {@code instance Protocol TargetType = expr} or {@code instance Protocol TargetType where
+   * ...} ({@code --ext=generics}).
+   */
+  private Decl parseInstanceDecl(Position pos) {
+    expect(TokenType.LOWER, "instance");
+    String[] proto = parseQualifiedCtorName();
+    Type targetType = parseTypeApp();
+    if (match(TokenType.EQUALS)) {
+      Expr value = parseExpr();
+      return new Decl.Instance(
+          proto[0], proto[1], targetType, Optional.of(value), Map.of(), Map.of(), pos);
+    }
+    expect(TokenType.KW_WHERE, "'=' or 'where'");
+    int blockCol = peek().col();
+    if (blockCol <= indent) {
+      throw error("Expected an indented instance body after 'where'");
+    }
+    java.util.Map<String, Type> assocTypes = new java.util.LinkedHashMap<>();
+    java.util.Map<String, Expr> members = new java.util.LinkedHashMap<>();
+    while (!check(TokenType.EOF) && !(atNewLine() && peek().col() < blockCol)) {
+      if (check(TokenType.KW_TYPE)) {
+        advance();
+        String assocName = expect(TokenType.UPPER, "associated type name").text();
+        expect(TokenType.EQUALS, "'='");
+        assocTypes.put(assocName, withIndent(blockCol, this::parseType));
+      } else {
+        String member = expect(TokenType.LOWER, "instance member name").text();
+        expect(TokenType.EQUALS, "'='");
+        members.put(member, withIndent(blockCol, this::parseExpr));
+      }
+      if (check(TokenType.EOF) || (atNewLine() && peek().col() < blockCol)) {
+        break;
+      }
+    }
+    return new Decl.Instance(
+        proto[0], proto[1], targetType, Optional.empty(), assocTypes, members, pos);
+  }
+
   // --- expressions -------------------------------------------------------
 
   private Expr parseExpr() {
@@ -528,6 +642,7 @@ public final class Parser {
     return switch (peek().type()) {
       case INT, FLOAT, STRING, CHAR, LOWER, UPPER, LPAREN, LBRACKET, LBRACE -> true;
       case DOT -> peek(1).type() == TokenType.LOWER && !peek(1).spaceBefore();
+      case HASH -> peek(1).type() == TokenType.LOWER && !peek(1).spaceBefore();
       default -> false;
     };
   }
@@ -565,6 +680,11 @@ public final class Parser {
             yield new Expr.Shader((String) t.value(), pos);
           }
           case LOWER -> {
+            if (extensions.generics()
+                && t.text().equals("derive")
+                && peek(1).type() == TokenType.UPPER) {
+              yield parseDerive(pos);
+            }
             advance();
             yield new Expr.Var(null, t.text(), pos);
           }
@@ -572,6 +692,14 @@ public final class Parser {
           case DOT -> {
             advance();
             yield new Expr.Accessor(expect(TokenType.LOWER, "field name").text(), pos);
+          }
+          case HASH -> {
+            extensions.requireGenerics(pos, "Field lens '#...'");
+            advance();
+            if (peek().spaceBefore()) {
+              throw error("Expected a field name immediately after '#'");
+            }
+            yield new Expr.FieldLens(expect(TokenType.LOWER, "field name").text(), pos);
           }
           case LPAREN -> parseParen(pos);
           case LBRACKET -> parseListLiteral(pos);
@@ -583,6 +711,24 @@ public final class Parser {
           default -> throw error("Expected an expression");
         };
     return parsePostfixAccess(atom);
+  }
+
+  /** Parses {@code derive Protocol TypeAtom [using [expr, ...]]} ({@code --ext=generics}). */
+  private Expr parseDerive(Position pos) {
+    advance(); // derive
+    String[] proto = parseQualifiedCtorName();
+    Type targetType = parseTypeAtom();
+    List<Expr> usingExprs = new ArrayList<>();
+    if (continues() && check(TokenType.LOWER) && peek().text().equals("using")) {
+      advance(); // using
+      Expr u = parseAtom();
+      if (u instanceof Expr.ListLit list) {
+        usingExprs.addAll(list.items());
+      } else {
+        usingExprs.add(u);
+      }
+    }
+    return new Expr.Derive(proto[0], proto[1], targetType, usingExprs, pos);
   }
 
   /** Parses a qualified name beginning with an uppercase segment (a {@code Var} or {@code Ctor}). */

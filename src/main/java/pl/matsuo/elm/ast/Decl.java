@@ -34,4 +34,31 @@ public sealed interface Decl {
 
   /** {@code port name : Type} */
   record Port(String name, Type type, Position pos) implements Decl {}
+
+  /**
+   * {@code protocol Name a where ...} ({@code --ext=generics}). Declares an open type-generic
+   * protocol with optional associated types, method signatures, and structural derivation hooks.
+   */
+  record Protocol(
+      String name,
+      List<String> params,
+      List<String> assocTypes,
+      java.util.Map<String, Type> methods,
+      java.util.Map<String, Expr> hooks,
+      Position pos)
+      implements Decl {}
+
+  /**
+   * {@code instance Protocol TargetType = expr} or {@code instance Protocol TargetType where ...}
+   * ({@code --ext=generics}). Registers an explicit implementation of a protocol for a type.
+   */
+  record Instance(
+      String protocolModule,
+      String protocolName,
+      Type targetType,
+      Optional<Expr> value,
+      java.util.Map<String, Type> assocTypes,
+      java.util.Map<String, Expr> members,
+      Position pos)
+      implements Decl {}
 }

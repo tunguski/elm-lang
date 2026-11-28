@@ -7,21 +7,39 @@ import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import pl.matsuo.elm.ast.Decl;
 import pl.matsuo.elm.ast.Expr;
 import pl.matsuo.elm.ast.Module;
 import pl.matsuo.elm.ast.Pattern;
 import pl.matsuo.elm.ast.Type;
+import pl.matsuo.elm.config.Extensions;
 import pl.matsuo.elm.error.ElmTypeError;
+import pl.matsuo.elm.error.Position;
+import pl.matsuo.elm.generics.Deriver;
+import pl.matsuo.elm.generics.ProtocolRegistry;
+import pl.matsuo.elm.generics.ProtocolRegistry.InstanceDef;
+import pl.matsuo.elm.generics.ProtocolRegistry.InstanceMatch;
+import pl.matsuo.elm.generics.ProtocolRegistry.ProtocolDef;
+import pl.matsuo.elm.generics.ProtocolRegistry.SynthesizedMsgUnion;
 
 /** Algorithm-W type inference over {@link Expr}, with let-generalization and Elm's constrained
  * variables. Variables are mutated in place; call {@link Types#prune} / {@link Types#show} on the
  * result. */
 public final class Infer {
 
+  private final Extensions extensions;
   private int level = 1;
   private final Map<String, AliasDef> aliases = new HashMap<>();
+
+  public Infer() {
+    this(Extensions.STANDARD);
+  }
+
+  public Infer(Extensions extensions) {
+    this.extensions = extensions == null ? Extensions.STANDARD : extensions;
+  }
 
   /** Alias names currently being expanded by {@link #astToTy}, to break self-referential cycles. */
   private final java.util.Set<String> expandingAliases = new java.util.HashSet<>();
@@ -58,6 +76,8 @@ public final class Infer {
   private final Map<String, List<String>> unionCtors = new HashMap<>();
   private final Map<String, String> ctorUnion = new HashMap<>();
   private final Map<String, Integer> ctorArity = new HashMap<>();
+  private final Map<String, Decl.Union> unionDefs = new HashMap<>();
+  private final Map<String, String> ctorOwner = new HashMap<>();
 
   /** The unions a single module declares (variant lists / variant→union / variant→arity), captured
    * per module so the union/exhaustiveness tables can be scoped to a module's own + imported unions
@@ -68,11 +88,36 @@ public final class Infer {
 
   private final Map<String, String> declaredCtorUnion = new HashMap<>();
   private final Map<String, Integer> declaredCtorArity = new HashMap<>();
+  private final Map<String, Decl.Union> declaredUnionDefs = new HashMap<>();
+  private final Map<String, String> declaredCtorOwner = new HashMap<>();
   private record ModuleUnions(
-      Map<String, List<String>> unions, Map<String, String> ctorUnion, Map<String, Integer> ctorArity) {}
+      Map<String, List<String>> unions,
+      Map<String, String> ctorUnion,
+      Map<String, Integer> ctorArity,
+      Map<String, Decl.Union> unionDefs,
+      Map<String, String> ctorOwner) {}
 
   /** Each already-checked module's OWN unions, so importers can see exactly the unions they import. */
   private final Map<String, ModuleUnions> moduleUnionsByModule = new HashMap<>();
+
+  // --- Generics extension state (--ext=generics) -------------------------
+  private final Map<String, ProtocolDef> protocols = new HashMap<>();
+  private final Map<String, ProtocolDef> declaredProtocols = new HashMap<>();
+  private final Map<String, Map<String, ProtocolDef>> moduleProtocolsByModule = new HashMap<>();
+
+  private final Map<String, List<InstanceDef>> instances = new HashMap<>();
+  private final Map<String, List<InstanceDef>> declaredInstances = new HashMap<>();
+  private final Map<String, Map<String, List<InstanceDef>>> moduleInstancesByModule = new HashMap<>();
+
+  private final Map<Expr.Derive, Expr> elaboratedDerives = new IdentityHashMap<>();
+  private final Map<String, Map<String, SynthesizedMsgUnion>> synthesizedUnionsByModule =
+      new LinkedHashMap<>();
+  private final Map<String, Map<String, Expr>> instanceExprsByModule = new LinkedHashMap<>();
+  private final Map<String, Map<Decl.Instance, String>> instanceNamesByModule = new LinkedHashMap<>();
+  private final Map<String, Map<Type, Type>> expandedTypesByModule = new LinkedHashMap<>();
+  private Map<String, Ty> currentAnnotationVars = Map.of();
+  private Map<String, Scheme> currentGlobals;
+  private java.util.Set<String> localUnionNames = java.util.Set.of();
 
   {
     seedBuiltinUnions();
@@ -85,6 +130,44 @@ public final class Infer {
     registerBuiltinUnion("Maybe", List.of("Just", "Nothing"), List.of(1, 0));
     registerBuiltinUnion("Result", List.of("Err", "Ok"), List.of(1, 1));
     registerBuiltinUnion("Order", List.of("LT", "EQ", "GT"), List.of(0, 0, 0));
+    Position bp = new Position(1, 1, 0);
+    unionDefs.put(
+        "Bool",
+        new Decl.Union(
+            "Bool",
+            List.of(),
+            List.of(
+                new Decl.Union.Variant("True", List.of()),
+                new Decl.Union.Variant("False", List.of())),
+            bp));
+    unionDefs.put(
+        "Maybe",
+        new Decl.Union(
+            "Maybe",
+            List.of("a"),
+            List.of(
+                new Decl.Union.Variant("Just", List.of(new Type.Var("a"))),
+                new Decl.Union.Variant("Nothing", List.of())),
+            bp));
+    unionDefs.put(
+        "Result",
+        new Decl.Union(
+            "Result",
+            List.of("e", "a"),
+            List.of(
+                new Decl.Union.Variant("Err", List.of(new Type.Var("e"))),
+                new Decl.Union.Variant("Ok", List.of(new Type.Var("a")))),
+            bp));
+    unionDefs.put(
+        "Order",
+        new Decl.Union(
+            "Order",
+            List.of(),
+            List.of(
+                new Decl.Union.Variant("LT", List.of()),
+                new Decl.Union.Variant("EQ", List.of()),
+                new Decl.Union.Variant("GT", List.of())),
+            bp));
   }
 
   private void registerBuiltinUnion(String union, List<String> ctors, List<Integer> arities) {
@@ -133,16 +216,45 @@ public final class Infer {
     unionCtors.clear();
     ctorUnion.clear();
     ctorArity.clear();
+    unionDefs.clear();
+    ctorOwner.clear();
     seedBuiltinUnions();
     declaredUnions.clear();
     declaredCtorUnion.clear();
     declaredCtorArity.clear();
+    declaredUnionDefs.clear();
+    declaredCtorOwner.clear();
+    protocols.clear();
+    declaredProtocols.clear();
+    instances.clear();
+    declaredInstances.clear();
+    currentGlobals = globals;
+    localUnionNames = new java.util.HashSet<>();
+    for (Decl d : module.decls()) {
+      if (d instanceof Decl.Union u) {
+        localUnionNames.add(u.name());
+      }
+    }
     for (Module.Import imp : module.imports()) {
       ModuleUnions u = moduleUnionsByModule.get(imp.module());
       if (u != null) {
         unionCtors.putAll(u.unions());
         ctorUnion.putAll(u.ctorUnion());
         ctorArity.putAll(u.ctorArity());
+        unionDefs.putAll(u.unionDefs());
+        ctorOwner.putAll(u.ctorOwner());
+      }
+      Map<String, ProtocolDef> impProtos = moduleProtocolsByModule.get(imp.module());
+      if (impProtos != null) {
+        impProtos.forEach((k, p) -> {
+          protocols.put(p.canonicalName(), p);
+          protocols.putIfAbsent(p.name(), p);
+        });
+      }
+      Map<String, List<InstanceDef>> impInsts = moduleInstancesByModule.get(imp.module());
+      if (impInsts != null) {
+        impInsts.forEach(
+            (k, list) -> instances.computeIfAbsent(k, ignored -> new ArrayList<>()).addAll(list));
       }
     }
     // Builtin type aliases. `type alias Svg msg = Html msg`, so an annotation mentioning `Svg msg`
@@ -280,6 +392,46 @@ public final class Infer {
         }
       }
     }
+    // Register protocols & instances BEFORE unions so `Tea.MsgOf` inside `type Msg` can see them.
+    Map<String, Decl.Value> syntheticInstanceValues = new LinkedHashMap<>();
+    if (extensions.generics()) {
+      for (Decl d : module.decls()) {
+        if (d instanceof Decl.Protocol pr) {
+          Map<String, Expr> canonicalHooks = new LinkedHashMap<>();
+          pr.hooks()
+              .forEach(
+                  (hk, hv) -> {
+                    if (hv instanceof Expr.Ctor c && c.module() != null) {
+                      String real = moduleAliases.getOrDefault(c.module(), c.module());
+                      canonicalHooks.put(hk, new Expr.Ctor(real, c.name(), c.pos()));
+                    } else if (hv instanceof Expr.Var vr && vr.module() != null) {
+                      String real = moduleAliases.getOrDefault(vr.module(), vr.module());
+                      canonicalHooks.put(hk, new Expr.Var(real, vr.name(), vr.pos()));
+                    } else {
+                      canonicalHooks.put(hk, hv);
+                    }
+                  });
+          ProtocolDef pdef =
+              new ProtocolDef(
+                  currentModule,
+                  pr.name(),
+                  pr.params(),
+                  pr.assocTypes(),
+                  pr.methods(),
+                  canonicalHooks,
+                  pr.pos());
+          protocols.put(pdef.canonicalName(), pdef);
+          protocols.put(pdef.name(), pdef);
+          declaredProtocols.put(pdef.canonicalName(), pdef);
+        }
+      }
+      for (Decl d : module.decls()) {
+        if (d instanceof Decl.Instance inst) {
+          registerInstance(inst, syntheticInstanceValues);
+        }
+      }
+    }
+
     for (Decl d : module.decls()) {
       if (d instanceof Decl.Union u) {
         registerUnion(u, globals);
@@ -303,6 +455,7 @@ public final class Infer {
     // module-level let-polymorphism: a helper like `render : ... -> Html msg` is generalized before
     // its callers, so each caller instantiates it with a fresh `msg` instead of forcing one type.
     Map<String, Decl.Value> values = new LinkedHashMap<>();
+    values.putAll(syntheticInstanceValues);
     for (Decl d : module.decls()) {
       if (d instanceof Decl.Value v) {
         // A top-level name must be unique. Without this, a second definition silently overwrote the
@@ -341,9 +494,21 @@ public final class Infer {
         try {
           // Unify the annotation (the expected type) before the body, so an annotation/body
           // mismatch reads "expected <annotation> but got <body>". Locate it at the definition.
-          v.annotation().ifPresent(ann -> Unify.unify(astToTy(ann, new HashMap<>()), ph));
-          Ty rhs =
-              v.params().isEmpty() ? infer(rec, v.body()) : inferLambda(rec, v.params(), v.body());
+          Map<String, Ty> annVars = new HashMap<>();
+          Ty expectedAnn = v.annotation().map(ann -> astToTy(ann, annVars)).orElse(null);
+          if (expectedAnn != null) {
+            Unify.unify(expectedAnn, ph);
+          }
+          currentAnnotationVars = annVars;
+          Ty rhs;
+          try {
+            rhs =
+                v.params().isEmpty()
+                    ? infer(rec, v.body())
+                    : inferLambda(rec, v.params(), v.body(), expectedAnn);
+          } finally {
+            currentAnnotationVars = Map.of();
+          }
           Unify.unify(ph, rhs);
         } catch (ElmTypeError e) {
           errors.add(e.at(v.pos(), hintFor(e)));
@@ -491,6 +656,7 @@ public final class Infer {
         u.fields().forEach(f -> collectRefs(f.value(), names, out));
       }
       case Expr.RecordAccess a -> collectRefs(a.target(), names, out);
+      case Expr.Derive d -> d.usingExprs().forEach(x -> collectRefs(x, names, out));
       default -> {}
     }
   }
@@ -507,6 +673,13 @@ public final class Infer {
     moduleAliasesByModule.clear();
     moduleCtorsByModule.clear();
     moduleUnionsByModule.clear();
+    moduleProtocolsByModule.clear();
+    moduleInstancesByModule.clear();
+    elaboratedDerives.clear();
+    synthesizedUnionsByModule.clear();
+    instanceExprsByModule.clear();
+    instanceNamesByModule.clear();
+    expandedTypesByModule.clear();
     Map<String, Scheme> entryTypes = Map.of();
     String entryName = null;
     for (Module m : ordered) {
@@ -533,7 +706,13 @@ public final class Infer {
           new ModuleUnions(
               new HashMap<>(declaredUnions),
               new HashMap<>(declaredCtorUnion),
-              new HashMap<>(declaredCtorArity)));
+              new HashMap<>(declaredCtorArity),
+              new HashMap<>(declaredUnionDefs),
+              new HashMap<>(declaredCtorOwner)));
+      if (extensions.generics()) {
+        moduleProtocolsByModule.put(m.name(), new HashMap<>(declaredProtocols));
+        moduleInstancesByModule.put(m.name(), ProtocolRegistry.copyInstanceMap(declaredInstances));
+      }
       // Store this module's OWN aliases with bodies fully expanded (nested aliases inlined in this
       // module's scope), so importers get self-contained definitions: no opacity (the alias expands
       // the same downstream as here) and no name bleed (only this module's alias names are exposed,
@@ -614,9 +793,15 @@ public final class Infer {
       ctorArity.put(variant.name(), variant.args().size());
       declaredCtorUnion.put(variant.name(), u.name());
       declaredCtorArity.put(variant.name(), variant.args().size());
+      if (currentModule != null) {
+        ctorOwner.put(variant.name(), currentModule);
+        declaredCtorOwner.put(variant.name(), currentModule);
+      }
     }
     unionCtors.put(u.name(), variantNames);
     declaredUnions.put(u.name(), variantNames);
+    unionDefs.put(u.name(), u);
+    declaredUnionDefs.put(u.name(), u);
     for (Decl.Union.Variant variant : u.variants()) {
       Ty ctor = result;
       List<Type> args = variant.args();
@@ -683,7 +868,7 @@ public final class Infer {
         // false self-cycle when it shares a simple name with the enclosing alias.
         AliasDef a = resolveAlias(c.module(), c.name());
         String key = aliasKey(c.module(), c.name());
-        if (a != null && !expanding.contains(key)) {
+        if (a != null && a.params().size() == c.args().size() && !expanding.contains(key)) {
           Map<String, Type> sub = new HashMap<>();
           for (int i = 0; i < a.params().size() && i < c.args().size(); i++) {
             sub.put(a.params().get(i), expandAliasesInType(c.args().get(i), expanding));
@@ -693,16 +878,15 @@ public final class Infer {
           expanding.remove(key);
           yield expanded;
         }
-        // Not an alias here: a union (or a builtin/global type). This body is being stored for
-        // importers to elaborate in THEIR scope, so pin a module-defined type to its defining module
-        // — otherwise a bare name (`Access`'s `owners : List Principal`) re-resolves at the use site
-        // and binds to a same-named local type there. Canonicalise an import-aliased qualifier to the
-        // real module, and stamp an unqualified reference to one of THIS module's own unions with the
-        // current module. Builtins/imported names are left as-is (resolved in the importer, as before).
+        // Not an alias here (or a partially-applied higher-kinded alias reference like `FieldCodec`
+        // inside `Fields FieldCodec r`): pin a module-defined type/alias to its defining module so
+        // importers can resolve it unambiguously.
         String module = c.module();
         if (module != null) {
           module = moduleAliases.getOrDefault(module, module);
-        } else if (declaredUnions.containsKey(c.name())) {
+        } else if (declaredUnions.containsKey(c.name())
+            || localUnionNames.contains(c.name())
+            || declaredAliases.containsKey(c.name())) {
           module = currentModule;
         }
         yield new Type.Con(
@@ -774,6 +958,12 @@ public final class Infer {
         yield new Ty.Record(fields, tail);
       }
       case Type.Con c -> {
+        if (extensions.generics()) {
+          Ty computed = tryExpandComputedType(c, vars);
+          if (computed != null) {
+            yield computed;
+          }
+        }
         AliasDef alias = resolveAlias(c.module(), c.name());
         // Guard against alias cycles (e.g. `type alias Io = Posix.Io`, where the dropped module
         // qualifier makes the body refer to the same name): expand each alias at most once on a path,
@@ -781,7 +971,7 @@ public final class Infer {
         // DEFINING module + name, so a nested cross-module alias sharing a simple name (a `B.Model`
         // field of type `A.Model doc`) is not mistaken for a self-cycle and dropped opaque.
         String key = aliasKey(c.module(), c.name());
-        if (alias != null && expandingAliases.add(key)) {
+        if (alias != null && alias.params().size() == c.args().size() && expandingAliases.add(key)) {
           Map<String, Ty> sub = new HashMap<>();
           for (int i = 0; i < alias.params().size() && i < c.args().size(); i++) {
             sub.put(alias.params().get(i), astToTy(c.args().get(i), vars));
@@ -886,6 +1076,16 @@ public final class Infer {
         Ty result = fresh();
         yield new Ty.Arrow(new Ty.Record(Map.of(a.field(), result), fresh()), result);
       }
+      case Expr.FieldLens fl -> {
+        Ty val = fresh();
+        Ty rec = new Ty.Record(Map.of(fl.field(), val), fresh());
+        Map<String, Ty> lensFields = new LinkedHashMap<>();
+        lensFields.put("name", Ty.STRING);
+        lensFields.put("get", new Ty.Arrow(rec, val));
+        lensFields.put("set", new Ty.Arrow(val, new Ty.Arrow(rec, rec)));
+        yield new Ty.Record(lensFields, null);
+      }
+      case Expr.Derive d -> inferDerive(env, d);
       case Expr.RecordUpdate u -> {
         Ty base = instantiate(resolve(env, null, u.base()));
         Map<String, Ty> fields = new LinkedHashMap<>();
@@ -992,10 +1192,22 @@ public final class Infer {
   }
 
   private Ty inferLambda(TypeEnv env, List<Pattern> params, Expr body) {
+    return inferLambda(env, params, body, null);
+  }
+
+  private Ty inferLambda(TypeEnv env, List<Pattern> params, Expr body, Ty expectedFnType) {
     Map<String, Ty> binds = new LinkedHashMap<>();
     List<Ty> paramTypes = new ArrayList<>();
+    Ty curExpected = expectedFnType;
     for (Pattern p : params) {
-      paramTypes.add(inferPattern(env, p, binds));
+      Ty pt = inferPattern(env, p, binds);
+      if (curExpected != null && Types.prune(curExpected) instanceof Ty.Arrow arr) {
+        Unify.unify(arr.from(), pt);
+        curExpected = arr.to();
+      } else {
+        curExpected = null;
+      }
+      paramTypes.add(pt);
     }
     TypeEnv body_env = extendMono(env, binds);
     Ty result = infer(body_env, body);
@@ -1266,5 +1478,424 @@ public final class Infer {
   /** A "Did you mean …?" hint for an unknown {@code name}, drawn from the names in scope. */
   private static String suggest(String name, TypeEnv env) {
     return pl.matsuo.elm.util.Suggest.hint(name, env.candidateNames());
+  }
+
+  // --- Generics extension (--ext=generics) -------------------------------
+
+  public Map<Expr.Derive, Expr> elaboratedDerives() {
+    return elaboratedDerives;
+  }
+
+  public Map<String, SynthesizedMsgUnion> synthesizedUnionsFor(String module) {
+    return synthesizedUnionsByModule.getOrDefault(module, Map.of());
+  }
+
+  public Map<String, Expr> instanceExprsFor(String module) {
+    return instanceExprsByModule.getOrDefault(module, Map.of());
+  }
+
+  public String syntheticNameFor(String module, Decl.Instance inst) {
+    Map<Decl.Instance, String> m = instanceNamesByModule.get(module);
+    return m == null ? null : m.get(inst);
+  }
+
+  public Map<Type, Type> expandedTypesFor(String module) {
+    return expandedTypesByModule.getOrDefault(module, Map.of());
+  }
+
+  private void registerInstance(Decl.Instance inst, Map<String, Decl.Value> syntheticValues) {
+    ProtocolDef proto = resolveProtocol(inst.protocolModule(), inst.protocolName());
+    String canonicalProto =
+        proto != null
+            ? proto.canonicalName()
+            : (inst.protocolModule() != null
+                ? moduleAliases.getOrDefault(inst.protocolModule(), inst.protocolModule())
+                    + "."
+                    + inst.protocolName()
+                : (currentModule != null ? currentModule + "." : "") + inst.protocolName());
+
+    Type expandedTarget = expandAliasesInType(inst.targetType(), new java.util.HashSet<>());
+    Map<String, Type> expandedAssoc = new LinkedHashMap<>();
+    inst.assocTypes()
+        .forEach((k, t) -> expandedAssoc.put(k, expandAliasesInType(t, new java.util.HashSet<>())));
+
+    String synName = ProtocolRegistry.syntheticInstanceName(canonicalProto, expandedTarget);
+    // Avoid collisions if two instances hash identically within the same module.
+    if (syntheticValues.containsKey(synName)) {
+      synName = synName + "_" + inst.pos().offset();
+    }
+
+    Expr body;
+    if (inst.value().isPresent()) {
+      body = inst.value().get();
+    } else if (inst.members().containsKey("value") && inst.members().size() == 1) {
+      // Parameterized container instance (e.g. `instance Tea.Component (Dict k child) where type Msg = ...; value = dictComponent`).
+      body = inst.members().get("value");
+    } else {
+      List<Expr.Record.Field> fields = new ArrayList<>();
+      inst.members().forEach((k, v) -> fields.add(new Expr.Record.Field(k, v)));
+      body = new Expr.Record(fields, inst.pos());
+    }
+
+    InstanceDef def =
+        new InstanceDef(
+            currentModule,
+            canonicalProto,
+            expandedTarget,
+            synName,
+            inst.value(),
+            expandedAssoc,
+            inst.members(),
+            inst.pos());
+
+    // Prepend so local instances take precedence over imported ones.
+    instances.computeIfAbsent(canonicalProto, ignored -> new ArrayList<>()).add(0, def);
+    declaredInstances.computeIfAbsent(canonicalProto, ignored -> new ArrayList<>()).add(def);
+
+    syntheticValues.put(
+        synName, new Decl.Value(synName, List.of(), body, Optional.empty(), inst.pos()));
+    if (currentModule != null) {
+      instanceExprsByModule
+          .computeIfAbsent(currentModule, ignored -> new LinkedHashMap<>())
+          .put(synName, body);
+      instanceNamesByModule
+          .computeIfAbsent(currentModule, ignored -> new IdentityHashMap<>())
+          .put(inst, synName);
+    }
+  }
+
+  private ProtocolDef resolveProtocol(String module, String name) {
+    if (module != null) {
+      String real = moduleAliases.getOrDefault(module, module);
+      ProtocolDef p = protocols.get(real + "." + name);
+      if (p != null) {
+        return p;
+      }
+      Map<String, ProtocolDef> modProtos = moduleProtocolsByModule.get(real);
+      if (modProtos != null) {
+        return modProtos.get(real + "." + name);
+      }
+      return null;
+    }
+    ProtocolDef p = protocols.get((currentModule != null ? currentModule + "." : "") + name);
+    return p != null ? p : protocols.get(name);
+  }
+
+  private Ty inferDerive(TypeEnv env, Expr.Derive d) {
+    ProtocolDef proto = resolveProtocol(d.protocolModule(), d.protocolName());
+    if (proto == null) {
+      String qname =
+          d.protocolModule() == null ? d.protocolName() : d.protocolModule() + "." + d.protocolName();
+      throw new ElmTypeError(
+          "Unknown protocol `" + qname + "` in `derive`. Did you forget to import its module?",
+          d.pos());
+    }
+    List<Deriver.UsingEntry> usings = new ArrayList<>();
+    for (Expr u : d.usingExprs()) {
+      usings.add(new Deriver.UsingEntry(u, infer(env, u)));
+    }
+    Map<String, Ty> typeVarScope = new HashMap<>(currentAnnotationVars);
+    Ty targetTy = Types.deepPrune(astToTy(d.targetType(), typeVarScope));
+
+    Deriver deriver =
+        new Deriver(
+            new Deriver.Context() {
+              @Override
+              public String currentModule() {
+                return currentModule;
+              }
+
+              @Override
+              public ProtocolDef resolveProtocol(String module, String name) {
+                return Infer.this.resolveProtocol(module, name);
+              }
+
+              @Override
+              public List<InstanceDef> instancesOf(String canonicalProtocol) {
+                List<InstanceDef> combined =
+                    new ArrayList<>(instances.getOrDefault(canonicalProtocol, List.of()));
+                // Include canonical default instances declared in the protocol's own defining module
+                // even when the caller only imported a higher-level module (e.g. `Json.SetterMap`
+                // delegating `fieldProtocol = Json.Codec.Codec` without user importing `Json.Codec`).
+                int dot = canonicalProtocol.lastIndexOf('.');
+                if (dot > 0) {
+                  String protoMod = canonicalProtocol.substring(0, dot);
+                  Map<String, List<InstanceDef>> modInsts = moduleInstancesByModule.get(protoMod);
+                  if (modInsts != null) {
+                    List<InstanceDef> defaults = modInsts.get(canonicalProtocol);
+                    if (defaults != null) {
+                      for (InstanceDef d : defaults) {
+                        if (!combined.contains(d)) {
+                          combined.add(d);
+                        }
+                      }
+                    }
+                  }
+                }
+                return combined;
+              }
+
+              @Override
+              public Decl.Union lookupUnion(String unionName) {
+                return unionDefs.get(unionName);
+              }
+
+              @Override
+              public Ty instantiateType(Type astType, Map<String, Ty> typeVars) {
+                return astToTy(astType, new HashMap<>(typeVars));
+              }
+
+              @Override
+              public SynthesizedMsgUnion synthesizeTeaMsgUnion(Ty modelTy, Position pos) {
+                return Infer.this.synthesizeTeaMsgUnion(modelTy, pos);
+              }
+
+              @Override
+              public Expr ctorRef(String ctorName, Position pos) {
+                String owner = ctorOwner.get(ctorName);
+                if (owner != null && !owner.equals(currentModule)) {
+                  // Only qualify if not already exposed unqualified.
+                  if (currentGlobals == null || !currentGlobals.containsKey(ctorName)) {
+                    return new Expr.Ctor(owner, ctorName, pos);
+                  }
+                }
+                return new Expr.Ctor(null, ctorName, pos);
+              }
+            },
+            usings,
+            d.pos());
+
+    Expr synthesized = deriver.derive(proto, targetTy);
+    elaboratedDerives.put(d, synthesized);
+    return infer(env, synthesized);
+  }
+
+  /** Handles type-level computed types under {@code --ext=generics}: {@code Fields}, {@code Tea.Msg},
+   * {@code Tea.MsgOf}, and {@code Tea.SlotsOf}. Returns {@code null} for ordinary types. */
+  private Ty tryExpandComputedType(Type.Con c, Map<String, Ty> vars) {
+    String realMod = c.module() == null ? null : moduleAliases.getOrDefault(c.module(), c.module());
+    // 1) Fields f r  ->  { k1 : f r T1, k2 : f r T2, ... }
+    if ((realMod == null || realMod.equals("Field")) && c.name().equals("Fields") && c.args().size() == 2) {
+      Ty recTy = Types.prune(astToTy(c.args().get(1), vars));
+      if (recTy instanceof Ty.Record rec && rec.tail() == null) {
+        Map<String, Ty> mapped = new LinkedHashMap<>();
+        for (var e : rec.fields().entrySet()) {
+          mapped.put(e.getKey(), applyTypeFunc2(c.args().get(0), recTy, e.getValue(), vars));
+        }
+        Ty result = new Ty.Record(mapped, null);
+        recordExpandedType(c, result);
+        return result;
+      }
+      return null;
+    }
+
+    // 2) Tea.Msg m  ->  associated `Msg` type of `Tea.Component m`
+    if (isTeaCon(realMod, c.name(), "Msg") && c.args().size() == 1) {
+      Ty mTy = Types.prune(astToTy(c.args().get(0), vars));
+      Ty resolved = resolveTeaMsgType(mTy);
+      if (resolved != null) {
+        recordExpandedType(c, resolved);
+        return resolved;
+      }
+      return null;
+    }
+
+    // 3) Tea.MsgOf model  ->  synthesized union of all Tea.Component slots in `model`
+    if (isTeaCon(realMod, c.name(), "MsgOf") && c.args().size() == 1) {
+      Ty mTy = Types.prune(astToTy(c.args().get(0), vars));
+      if (mTy instanceof Ty.Record || mTy instanceof Ty.Con) {
+        SynthesizedMsgUnion synth = synthesizeTeaMsgUnion(mTy, new Position(1, 1, 0));
+        Ty result = new Ty.Con(synth.unionName(), List.of());
+        recordExpandedType(c, result);
+        return result;
+      }
+      return null;
+    }
+
+    // 4) Tea.SlotsOf model parentMsg routeMsg -> { slotField : Tea.Slot model parentMsg child childMsg routeMsg, ... }
+    if (isTeaCon(realMod, c.name(), "SlotsOf") && c.args().size() == 3) {
+      Ty modelTy = Types.prune(astToTy(c.args().get(0), vars));
+      Ty parentMsgTy = Types.prune(astToTy(c.args().get(1), vars));
+      Ty routeMsgTy = Types.prune(astToTy(c.args().get(2), vars));
+      if ((modelTy instanceof Ty.Record r && r.tail() == null) || modelTy instanceof Ty.Con) {
+        SynthesizedMsgUnion synth = synthesizeTeaMsgUnion(modelTy, new Position(1, 1, 0));
+        AliasDef slotAlias = resolveAlias("Tea", synth.isUnionModel() ? "UnionSlot" : "Slot");
+        if (slotAlias == null) {
+          slotAlias = resolveAlias(null, synth.isUnionModel() ? "UnionSlot" : "Slot");
+        }
+        Map<String, Ty> fields = new LinkedHashMap<>();
+        for (SynthesizedMsgUnion.SlotMapping sm : synth.slots()) {
+          String fname =
+              synth.isUnionModel()
+                  ? (sm.keyName().isEmpty()
+                      ? sm.keyName()
+                      : Character.toLowerCase(sm.keyName().charAt(0)) + sm.keyName().substring(1))
+                  : sm.keyName();
+          Ty slotTy;
+          if (slotAlias != null && slotAlias.params().size() == 5) {
+            Map<String, Ty> sub = new HashMap<>();
+            sub.put(slotAlias.params().get(0), modelTy);
+            sub.put(slotAlias.params().get(1), parentMsgTy);
+            sub.put(slotAlias.params().get(2), sm.childModelTy());
+            sub.put(slotAlias.params().get(3), sm.childMsgTy());
+            sub.put(slotAlias.params().get(4), routeMsgTy);
+            slotTy = astToTy(slotAlias.body(), sub);
+          } else {
+            slotTy =
+                new Ty.Con(
+                    synth.isUnionModel() ? "UnionSlot" : "Slot",
+                    List.of(modelTy, parentMsgTy, sm.childModelTy(), sm.childMsgTy(), routeMsgTy));
+          }
+          fields.put(fname, slotTy);
+        }
+        Ty result = new Ty.Record(fields, null);
+        recordExpandedType(c, result);
+        return result;
+      }
+      return null;
+    }
+
+    return null;
+  }
+
+  private boolean isTeaCon(String realMod, String name, String expected) {
+    if (!name.equals(expected)) {
+      return false;
+    }
+    return "Tea".equals(realMod) || "Tea".equals(currentModule) || realMod == null;
+  }
+
+  private void recordExpandedType(Type surface, Ty resolved) {
+    if (currentModule != null) {
+      expandedTypesByModule
+          .computeIfAbsent(currentModule, ignored -> new IdentityHashMap<>())
+          .put(surface, ProtocolRegistry.tyToAst(resolved));
+    }
+  }
+
+  private Ty applyTypeFunc2(Type fType, Ty arg1, Ty arg2, Map<String, Ty> vars) {
+    if (fType instanceof Type.Con fc) {
+      AliasDef alias = resolveAlias(fc.module(), fc.name());
+      if (alias != null && alias.params().size() == fc.args().size() + 2) {
+        Map<String, Ty> sub = new HashMap<>();
+        int n = fc.args().size();
+        for (int i = 0; i < n; i++) {
+          sub.put(alias.params().get(i), astToTy(fc.args().get(i), vars));
+        }
+        sub.put(alias.params().get(n), arg1);
+        sub.put(alias.params().get(n + 1), arg2);
+        return astToTy(alias.body(), sub);
+      }
+      List<Ty> args = new ArrayList<>();
+      for (Type a : fc.args()) {
+        args.add(astToTy(a, vars));
+      }
+      args.add(arg1);
+      args.add(arg2);
+      return new Ty.Con(fc.name(), args);
+    }
+    throw new ElmTypeError("First argument to `Fields` must be a type constructor or alias.");
+  }
+
+  private Ty resolveTeaMsgType(Ty modelTy0) {
+    Ty modelTy = Types.deepPrune(modelTy0);
+    List<InstanceDef> compInsts = instances.getOrDefault("Tea.Component", List.of());
+    Optional<InstanceMatch> match = ProtocolRegistry.findInstance(compInsts, modelTy);
+    if (match.isEmpty()) {
+      return null;
+    }
+    Type assocMsg = match.get().instance().assocTypes().get("Msg");
+    if (assocMsg == null) {
+      return null;
+    }
+    return Types.deepPrune(astToTy(assocMsg, new HashMap<>(match.get().typeVarBindings())));
+  }
+
+  private SynthesizedMsgUnion synthesizeTeaMsgUnion(Ty modelTy0, Position pos) {
+    Ty modelTy = Types.deepPrune(modelTy0);
+    String key = ProtocolRegistry.tyKey(modelTy);
+    String modKey = currentModule != null ? currentModule : "Main";
+    Map<String, SynthesizedMsgUnion> modSynths =
+        synthesizedUnionsByModule.computeIfAbsent(modKey, ignored -> new LinkedHashMap<>());
+    SynthesizedMsgUnion existing = modSynths.get(key);
+    if (existing != null) {
+      return existing;
+    }
+
+    String shortHash = Integer.toHexString(key.hashCode() & 0xFFFF);
+    String unionName = "TeaMsg_" + shortHash;
+    List<InstanceDef> compInsts = instances.getOrDefault("Tea.Component", List.of());
+    List<SynthesizedMsgUnion.SlotMapping> slots = new ArrayList<>();
+    List<Decl.Union.Variant> variants = new ArrayList<>();
+    boolean isUnionModel = false;
+
+    if (modelTy instanceof Ty.Record rec && rec.tail() == null) {
+      for (var entry : rec.fields().entrySet()) {
+        String fname = entry.getKey();
+        Ty fty = Types.deepPrune(entry.getValue());
+        Optional<InstanceMatch> match = ProtocolRegistry.findInstance(compInsts, fty);
+        if (match.isEmpty()) {
+          continue; // sparse matching: skip plain parent fields like `title : String`
+        }
+        Ty childMsgTy = resolveTeaMsgType(fty);
+        if (childMsgTy == null) {
+          throw new ElmTypeError(
+              "`Tea.Component` instance for field `" + fname + " : " + Types.show(fty)
+                  + "` does not declare `type Msg = ...`.",
+              pos);
+        }
+        String ctorName = unionName + "_" + fname;
+        slots.add(new SynthesizedMsgUnion.SlotMapping(fname, ctorName, fty, childMsgTy, match.get()));
+        variants.add(new Decl.Union.Variant(ctorName, List.of(ProtocolRegistry.tyToAst(childMsgTy))));
+      }
+    } else if (modelTy instanceof Ty.Con con) {
+      Decl.Union u = unionDefs.get(con.name());
+      if (u == null) {
+        throw new ElmTypeError(
+            "`Tea.MsgOf` requires a closed record or custom type, got `" + Types.show(modelTy) + "`.",
+            pos);
+      }
+      isUnionModel = true;
+      Map<String, Ty> typeArgs = new HashMap<>();
+      for (int i = 0; i < u.params().size() && i < con.args().size(); i++) {
+        typeArgs.put(u.params().get(i), con.args().get(i));
+      }
+      for (Decl.Union.Variant v : u.variants()) {
+        if (v.args().size() != 1) {
+          continue;
+        }
+        Ty payloadTy = Types.deepPrune(astToTy(v.args().get(0), new HashMap<>(typeArgs)));
+        Optional<InstanceMatch> match = ProtocolRegistry.findInstance(compInsts, payloadTy);
+        if (match.isEmpty()) {
+          continue;
+        }
+        Ty childMsgTy = resolveTeaMsgType(payloadTy);
+        if (childMsgTy == null) {
+          continue;
+        }
+        String ctorName = unionName + "_" + v.name();
+        slots.add(
+            new SynthesizedMsgUnion.SlotMapping(v.name(), ctorName, payloadTy, childMsgTy, match.get()));
+        variants.add(new Decl.Union.Variant(ctorName, List.of(ProtocolRegistry.tyToAst(childMsgTy))));
+      }
+    } else {
+      throw new ElmTypeError(
+          "`Tea.MsgOf` requires a closed record or custom type, got `" + Types.show(modelTy) + "`.",
+          pos);
+    }
+
+    if (variants.isEmpty()) {
+      variants.add(new Decl.Union.Variant(unionName + "_None", List.of()));
+    }
+    Decl.Union decl = new Decl.Union(unionName, List.of(), variants, pos);
+    SynthesizedMsgUnion synth = new SynthesizedMsgUnion(unionName, decl, slots, isUnionModel);
+    modSynths.put(key, synth);
+
+    // Register the synthesized union & constructors into Infer's active scope immediately so
+    // `Tea.Router` elaboration and `case` exhaustiveness checking both see it!
+    if (currentGlobals != null) {
+      registerUnion(decl, currentGlobals);
+    }
+    return synth;
   }
 }

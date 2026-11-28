@@ -26,14 +26,27 @@ public final class TsProject {
 
   /** How to generate: which language the app modules are printed in, and which framework. */
   public record Options(
-      TsPrinter.Lang lang, FrameworkTarget target, String appName, String entryModule) {
+      TsPrinter.Lang lang,
+      FrameworkTarget target,
+      String appName,
+      String entryModule,
+      pl.matsuo.elm.config.Extensions extensions) {
 
     public Options(TsPrinter.Lang lang, FrameworkTarget target, String appName) {
-      this(lang, target, appName, null);
+      this(lang, target, appName, null, pl.matsuo.elm.config.Extensions.STANDARD);
+    }
+
+    public Options(TsPrinter.Lang lang, FrameworkTarget target, String appName, String entryModule) {
+      this(lang, target, appName, entryModule, pl.matsuo.elm.config.Extensions.STANDARD);
     }
 
     public static Options defaults() {
-      return new Options(TsPrinter.Lang.TS, FrameworkTarget.REACT, "elm-app", null);
+      return new Options(
+          TsPrinter.Lang.TS,
+          FrameworkTarget.REACT,
+          "elm-app",
+          null,
+          pl.matsuo.elm.config.Extensions.STANDARD);
     }
   }
 
@@ -44,10 +57,12 @@ public final class TsProject {
 
   /** Compiles {@code sources} into a project. The entry is the module defining {@code main}. */
   public static Output build(List<String> sources, Options opts) {
-    List<Module> modules = new ArrayList<>();
-    for (String src : sources) {
-      modules.add(Parser.parseModule(src));
-    }
+    pl.matsuo.elm.config.Extensions ext =
+        opts.extensions() == null ? pl.matsuo.elm.config.Extensions.STANDARD : opts.extensions();
+    List<Module> modules =
+        ext.generics()
+            ? pl.matsuo.elm.generics.GenericElaborator.elaborateSources(sources, ext)
+            : sources.stream().map(Parser::parseModule).toList();
     if (modules.isEmpty()) {
       throw new ElmRuntimeError("no Elm sources to compile");
     }

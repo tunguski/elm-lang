@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Map;
 import pl.matsuo.elm.ast.Expr;
 import pl.matsuo.elm.ast.Module;
+import pl.matsuo.elm.config.Extensions;
 import pl.matsuo.elm.error.ElmTypeError;
 import pl.matsuo.elm.error.ElmTypeErrors;
 import pl.matsuo.elm.parser.Parser;
@@ -17,9 +18,13 @@ public final class TypeChecker {
 
   /** Infers the type of an expression and returns its rendered form (e.g. {@code "List number"}). */
   public static String infer(String expression) {
-    Expr e = Parser.parseExpression(expression);
+    return infer(expression, Extensions.STANDARD);
+  }
+
+  public static String infer(String expression, Extensions extensions) {
+    Expr e = Parser.parseExpression(expression, extensions);
     try {
-      Ty t = new Infer().infer(TypeEnv.root(Signatures.globals()), e);
+      Ty t = new Infer(extensions).infer(TypeEnv.root(Signatures.globals()), e);
       return Types.show(t);
     } catch (ElmTypeError err) {
       throw locate(expression, err);
@@ -31,15 +36,19 @@ public final class TypeChecker {
    * Throws {@link ElmTypeError} (with a source excerpt, caret and hint) on a type error.
    */
   public static Map<String, String> checkModule(String source) {
+    return checkModule(source, Extensions.STANDARD);
+  }
+
+  public static Map<String, String> checkModule(String source, Extensions extensions) {
     // If the module imports pure bundled libraries (List.Extra, Maybe.Extra, …), type-check them
     // together as a project so the imported names resolve. The user module stays the entry (last).
-    List<String> withLibs = pl.matsuo.elm.interp.BundledLibs.resolve(List.of(source));
+    List<String> withLibs = pl.matsuo.elm.interp.BundledLibs.resolve(List.of(source), extensions);
     if (withLibs.size() > 1) {
-      return checkProject(withLibs.toArray(new String[0]));
+      return checkProject(extensions, withLibs.toArray(new String[0]));
     }
-    Module module = Parser.parseModule(source);
+    Module module = Parser.parseModule(source, extensions);
     try {
-      Map<String, Scheme> schemes = new Infer().inferModule(module, Signatures.globals());
+      Map<String, Scheme> schemes = new Infer(extensions).inferModule(module, Signatures.globals());
       Map<String, String> result = new LinkedHashMap<>();
       schemes.forEach((name, scheme) -> result.put(name, Types.show(scheme.body())));
       return result;
@@ -56,17 +65,21 @@ public final class TypeChecker {
    * module's inferred top-level types.
    */
   public static Map<String, String> checkProject(String... sources) {
-    List<String> resolved = pl.matsuo.elm.interp.BundledLibs.resolve(List.of(sources));
+    return checkProject(Extensions.STANDARD, sources);
+  }
+
+  public static Map<String, String> checkProject(Extensions extensions, String... sources) {
+    List<String> resolved = pl.matsuo.elm.interp.BundledLibs.resolve(List.of(sources), extensions);
     List<Module> modules = new ArrayList<>();
     Map<String, String> sourceByModule = new LinkedHashMap<>();
     for (String s : resolved) {
-      Module m = Parser.parseModule(s);
+      Module m = Parser.parseModule(s, extensions);
       modules.add(m);
       sourceByModule.put(m.name(), s); // so an error from module M is rendered against M's source
     }
     String entry = sources[sources.length - 1];
     try {
-      Map<String, Scheme> schemes = new Infer().inferProject(modules, Signatures.globals());
+      Map<String, Scheme> schemes = new Infer(extensions).inferProject(modules, Signatures.globals());
       Map<String, String> result = new LinkedHashMap<>();
       schemes.forEach((name, scheme) -> result.put(name, Types.show(scheme.body())));
       return result;

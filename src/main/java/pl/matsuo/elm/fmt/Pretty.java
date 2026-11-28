@@ -46,6 +46,17 @@ final class Pretty {
       case Expr.OpFunc o -> "(" + o.op() + ")";
       case Expr.Shader s -> "[glsl|" + s.source() + "|]";
       case Expr.Accessor a -> "." + a.field();
+      case Expr.FieldLens fl -> "#" + fl.field();
+      case Expr.Derive d -> {
+        String proto = d.protocolModule() == null ? d.protocolName() : d.protocolModule() + "." + d.protocolName();
+        String base = "derive " + proto + " " + Formatter.type(d.targetType(), true);
+        if (d.usingExprs().isEmpty()) {
+          yield base;
+        }
+        String usings =
+            d.usingExprs().stream().map(x -> expr(x, 0, ind)).collect(Collectors.joining(", "));
+        yield base + " using [ " + usings + " ]";
+      }
       case Expr.RecordAccess a -> expr(a.target(), APP + 1, ind) + "." + a.field();
       case Expr.Negate n -> "-" + expr(n.operand(), APP + 1, ind);
       case Expr.ListLit l ->

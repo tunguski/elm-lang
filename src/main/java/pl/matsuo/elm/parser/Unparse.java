@@ -47,6 +47,7 @@ public final class Unparse {
               .collect(Collectors.joining(", ")) + " }";
       case Expr.RecordAccess a -> "(" + expr(a.target()) + ")." + a.field();
       case Expr.Accessor a -> "." + a.field();
+      case Expr.FieldLens fl -> "#" + fl.field();
       default -> throw new IllegalArgumentException("cannot unparse " + e.getClass().getSimpleName());
     };
   }

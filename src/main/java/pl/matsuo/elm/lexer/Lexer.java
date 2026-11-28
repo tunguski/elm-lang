@@ -423,6 +423,7 @@ public final class Lexer {
       case ',' -> single(TokenType.COMMA, start);
       case '\\' -> single(TokenType.BACKSLASH, start);
       case '_' -> single(TokenType.UNDERSCORE, start);
+      case '#' -> single(TokenType.HASH, start);
       case '.' -> {
         if (peek(1) == '.') {
           advance();

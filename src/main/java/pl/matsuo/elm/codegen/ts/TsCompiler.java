@@ -704,6 +704,12 @@ public final class TsCompiler implements TsTypes.Resolver {
       case Expr.RecordUpdate u -> recordUpdate(u);
       case Expr.RecordAccess a -> new TsAst.Expr.Member(compile(a.target()), a.field());
       case Expr.Accessor a -> kernel("access", TsAst.str(a.field()));
+      case Expr.FieldLens fl ->
+          throw new IllegalStateException(
+              "Field lens '#" + fl.field() + "' must be elaborated before TS compilation");
+      case Expr.Derive d ->
+          throw new IllegalStateException(
+              "Derive '" + d.protocolName() + "' must be elaborated before TS compilation");
       case Expr.App app -> app(app);
       case Expr.BinOp b -> binOp(b.op(), b.left(), b.right());
       case Expr.Negate n -> new TsAst.Expr.Un("-", compile(n.operand()));

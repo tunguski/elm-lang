@@ -41,6 +41,16 @@ public final class BundledLibs {
           Map.entry("Base64", "/elm/lib/Base64.elm"),
           Map.entry("Url.Builder", "/elm/lib/Url/Builder.elm"));
 
+  /** Additional pure Elm libraries auto-resolved only when {@code --ext=generics} is enabled. */
+  private static final Map<String, String> GENERIC_KNOWN =
+      Map.ofEntries(
+          Map.entry("Field", "/elm/lib/Field.elm"),
+          Map.entry("Json.Codec", "/elm/lib/Json/Codec.elm"),
+          Map.entry("Json.Builder", "/elm/lib/Json/Builder.elm"),
+          Map.entry("Json.SetterMap", "/elm/lib/Json/SetterMap.elm"),
+          Map.entry("Tea", "/elm/lib/Tea.elm"),
+          Map.entry("Enum", "/elm/lib/Enum.elm"));
+
   private static final Pattern MODULE = Pattern.compile("(?m)^module\\s+([A-Za-z0-9_.]+)");
   private static final Pattern IMPORT = Pattern.compile("(?m)^import\\s+([A-Za-z0-9_.]+)");
 
@@ -62,6 +72,11 @@ public final class BundledLibs {
    * that treat the last source as the entry module keep working.
    */
   public static List<String> resolve(List<String> sources) {
+    return resolve(sources, pl.matsuo.elm.config.Extensions.STANDARD);
+  }
+
+  public static List<String> resolve(
+      List<String> sources, pl.matsuo.elm.config.Extensions extensions) {
     List<String> libs = new ArrayList<>();
     Set<String> present = new HashSet<>();
     for (String s : sources) {
@@ -76,8 +91,12 @@ public final class BundledLibs {
       Matcher m = IMPORT.matcher(source);
       while (m.find()) {
         String imp = m.group(1);
-        if (KNOWN.containsKey(imp) && present.add(imp)) {
-          String libSource = Resources.read(KNOWN.get(imp));
+        String res = KNOWN.get(imp);
+        if (res == null && extensions != null && extensions.generics()) {
+          res = GENERIC_KNOWN.get(imp);
+        }
+        if (res != null && present.add(imp)) {
+          String libSource = Resources.read(res);
           libs.add(libSource);
           toScan.add(libSource); // resolve the library's own bundled imports too
         }

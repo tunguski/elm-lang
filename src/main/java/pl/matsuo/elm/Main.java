@@ -69,6 +69,7 @@ import pl.matsuo.elm.runtime.ElmData;
       Docs.class,
       CoverageCmd.class,
       Check.class,
+      Expand.class,
       Vendor.class,
       Repl.class,
       Lsp.class,
@@ -195,11 +196,15 @@ public final class Main implements Runnable {
    * program the checker can't fully analyze still runs/compiles. Only a real type error blocks.
    */
   static String typeError(String... sources) {
+    return typeError(pl.matsuo.elm.config.Extensions.STANDARD, sources);
+  }
+
+  static String typeError(pl.matsuo.elm.config.Extensions extensions, String... sources) {
     try {
       if (sources.length > 1) {
-        pl.matsuo.elm.types.TypeChecker.checkProject(sources);
+        pl.matsuo.elm.types.TypeChecker.checkProject(extensions, sources);
       } else {
-        pl.matsuo.elm.types.TypeChecker.checkModule(sources[0]);
+        pl.matsuo.elm.types.TypeChecker.checkModule(sources[0], extensions);
       }
       return null;
     } catch (ElmTypeError e) {
@@ -207,6 +212,11 @@ public final class Main implements Runnable {
     } catch (RuntimeException ignored) {
       return null;
     }
+  }
+
+  static pl.matsuo.elm.config.Extensions resolveExtensions(String cliExt, Path projectPath) {
+    return pl.matsuo.elm.config.Extensions.parse(cliExt)
+        .union(pl.matsuo.elm.project.ProjectLoader.loadExtensions(projectPath));
   }
 
   /** Renders a value: Browser programs and Html nodes become HTML, everything else uses Show. */

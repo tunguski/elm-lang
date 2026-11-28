@@ -58,6 +58,9 @@ final class Run implements Callable<Integer> {
     @Option(names = "--watch", description = "Re-run whenever the file changes (Ctrl-C to stop).")
     boolean watch;
 
+    @Option(names = "--ext", description = "Comma-separated language extensions (e.g. generics).")
+    String ext;
+
     @Override
     public Integer call() throws IOException, InterruptedException {
       if (watch) {
@@ -69,24 +72,25 @@ final class Run implements Callable<Integer> {
 
     private int runOnce() {
       try {
+        pl.matsuo.elm.config.Extensions extensions = Main.resolveExtensions(ext, null);
         String source = Files.readString(file);
-        if (!noCheck && Main.typeError(source) instanceof String msg) {
+        if (!noCheck && Main.typeError(extensions, source) instanceof String msg) {
           System.out.println(pl.matsuo.elm.util.Ansi.error("Type error:", msg));
           return 1;
         }
         Object v;
         if (backend.equals("bytecode")) {
-          v = BytecodeInterpreter.load(source).value(value);
+          v = BytecodeInterpreter.load(source, extensions).value(value);
         } else {
           // If the program imports pure bundled libraries (List.Extra, …), run it as a project so
           // those imports resolve; otherwise keep the fast single-module path.
           java.util.List<String> resolved =
-              pl.matsuo.elm.interp.BundledLibs.resolve(java.util.List.of(source));
+              pl.matsuo.elm.interp.BundledLibs.resolve(java.util.List.of(source), extensions);
           v =
               resolved.size() > 1
-                  ? pl.matsuo.elm.interp.Project.load(resolved.toArray(new String[0]))
+                  ? pl.matsuo.elm.interp.Project.load(extensions, resolved.toArray(new String[0]))
                       .value(pl.matsuo.elm.interp.BundledLibs.moduleNameOf(source), value)
-                  : Interpreter.load(source).value(value);
+                  : Interpreter.load(source, extensions).value(value);
         }
         System.out.println(Main.render(v, true)); // live: a Browser program's init effects actually run
         return 0;
@@ -107,13 +111,17 @@ final class Js implements Callable<Integer> {
     @Option(names = "--map", description = "Emit an inline Source Map v3.")
     boolean map;
 
+    @Option(names = "--ext", description = "Comma-separated language extensions (e.g. generics).")
+    String ext;
+
     @Override
     public Integer call() throws IOException {
+      pl.matsuo.elm.config.Extensions extensions = Main.resolveExtensions(ext, null);
       String source = Files.readString(file);
       if (map) {
         System.out.println(JsCompiler.moduleProgramWithSourceMap(source, file.toString()).code());
       } else {
-        String js = JsCompiler.moduleProgram(source);
+        String js = JsCompiler.moduleProgram(source, extensions);
         System.out.println(min ? pl.matsuo.elm.codegen.js.JsOptimizer.minify(js) : js);
       }
       return 0;
@@ -172,8 +180,12 @@ final class Ts implements Callable<Integer> {
     @Option(names = "--no-check", description = "Skip the type check before compiling.")
     boolean noCheck;
 
+    @Option(names = "--ext", description = "Comma-separated language extensions (e.g. generics).")
+    String ext;
+
     @Override
     public Integer call() throws IOException {
+      pl.matsuo.elm.config.Extensions extensions = Main.resolveExtensions(ext, project);
       List<String> sources = new ArrayList<>();
       if (project != null) {
         Path reg = registry != null ? registry : pl.matsuo.elm.pkg.Installer.defaultRegistryRoot();
@@ -188,7 +200,7 @@ final class Ts implements Callable<Integer> {
         System.out.println("elm ts: nothing to compile — pass a .elm file or --project");
         return 1;
       }
-      if (!noCheck && Main.typeError(sources.toArray(new String[0])) instanceof String msg) {
+      if (!noCheck && Main.typeError(extensions, sources.toArray(new String[0])) instanceof String msg) {
         System.out.println(pl.matsuo.elm.util.Ansi.error("Type error:", msg));
         return 1;
       }
@@ -202,7 +214,7 @@ final class Ts implements Callable<Integer> {
           pl.matsuo.elm.codegen.ts.TsProject.build(
               sources,
               new pl.matsuo.elm.codegen.ts.TsProject.Options(
-                  language, target, appName(sources), mainModule));
+                  language, target, appName(sources), mainModule, extensions));
       pl.matsuo.elm.codegen.ts.TsProject.write(built, output);
 
       System.out.println(
@@ -292,6 +304,9 @@ final class Make implements Callable<Integer> {
                 + "dynamic loader, so its code is deferred until first use.")
     Map<String, String> split;
 
+    @Option(names = "--ext", description = "Comma-separated language extensions (e.g. generics).")
+    String ext;
+
     @Override
     public Integer call() throws IOException, InterruptedException {
       if (watch) {
@@ -303,6 +318,7 @@ final class Make implements Callable<Integer> {
 
     private int makeOnce() {
       try {
+        pl.matsuo.elm.config.Extensions extensions = Main.resolveExtensions(ext, project);
         List<String> sources = new ArrayList<>();
         if (project != null) {
           // Local modules + installed dependency package sources (so `import`ed packages compile in).
@@ -315,7 +331,7 @@ final class Make implements Callable<Integer> {
           }
         }
         String[] arr = sources.toArray(new String[0]);
-        if (!noCheck && Main.typeError(arr) instanceof String msg) {
+        if (!noCheck && Main.typeError(extensions, arr) instanceof String msg) {
           System.out.println(pl.matsuo.elm.util.Ansi.error("Type error:", msg));
           return 1;
         }
@@ -323,9 +339,9 @@ final class Make implements Callable<Integer> {
           return makeSplit(arr);
         }
         String bundle =
-            cache != null
+            (cache != null && extensions.isStandard())
                 ? JsCompiler.appBundleProjectCached(cache, arr)
-                : JsCompiler.appBundleProject(arr);
+                : JsCompiler.appBundleProject(extensions, arr);
         String js = optimize ? pl.matsuo.elm.codegen.js.JsOptimizer.optimize(bundle) : bundle;
         String artifact =
             output.endsWith(".js")
@@ -431,8 +447,12 @@ final class Wasm implements Callable<Integer> {
     @Option(names = "--frozen", description = "Fail (instead of warning) if elm.lock is missing or disagrees with elm.json.")
     boolean frozen;
 
+    @Option(names = "--ext", description = "Comma-separated language extensions (e.g. generics).")
+    String ext;
+
     @Override
     public Integer call() throws IOException {
+      pl.matsuo.elm.config.Extensions extensions = Main.resolveExtensions(ext, project);
       List<String> sources = new ArrayList<>();
       if (project != null) {
         Path reg = registry != null ? registry : pl.matsuo.elm.pkg.Installer.defaultRegistryRoot();
@@ -447,7 +467,7 @@ final class Wasm implements Callable<Integer> {
         System.err.println("Provide a .elm file (plus any imported modules), or --project.");
         return 2;
       }
-      byte[] wasm = pl.matsuo.elm.codegen.wasm.WasmCompiler.moduleFromSources(sources);
+      byte[] wasm = pl.matsuo.elm.codegen.wasm.WasmCompiler.moduleFromSources(sources, extensions);
       Files.write(Path.of(output), wasm);
       System.out.println("Wrote " + output + " (" + wasm.length + " bytes)");
       return 0;

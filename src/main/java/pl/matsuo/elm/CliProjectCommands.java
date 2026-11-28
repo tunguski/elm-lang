@@ -320,8 +320,12 @@ final class Check implements Callable<Integer> {
     @Option(names = "--registry", description = "Package cache for dependency sources (default: $ELM_REGISTRY or ~/.elm/registry).")
     Path registry;
 
+    @Option(names = "--ext", description = "Comma-separated language extensions (e.g. generics).")
+    String ext;
+
     @Override
     public Integer call() throws IOException {
+      pl.matsuo.elm.config.Extensions extensions = Main.resolveExtensions(ext, project);
       List<String> sources = new ArrayList<>();
       if (project != null) {
         Path reg = registry != null ? registry : pl.matsuo.elm.pkg.Installer.defaultRegistryRoot();
@@ -342,14 +346,53 @@ final class Check implements Callable<Integer> {
       try {
         var types =
             sources.size() > 1
-                ? pl.matsuo.elm.types.TypeChecker.checkProject(sources.toArray(new String[0]))
-                : pl.matsuo.elm.types.TypeChecker.checkModule(sources.get(0));
+                ? pl.matsuo.elm.types.TypeChecker.checkProject(extensions, sources.toArray(new String[0]))
+                : pl.matsuo.elm.types.TypeChecker.checkModule(sources.get(0), extensions);
         types.forEach((name, type) -> System.out.println(name + " : " + type));
         return 0;
       } catch (ElmTypeError e) {
         System.out.println(pl.matsuo.elm.util.Ansi.error("Type error:", e.getMessage()));
         return 1;
       }
+    }
+  }
+
+  @Command(
+      name = "expand",
+      description = "Elaborate --ext=generics constructs (derive, #field, Tea.MsgOf) into plain Elm source.",
+      footerHeading = "%nExamples:%n",
+      footer = {
+        "  elm expand Main.elm --ext=generics",
+        "  elm expand Main.elm Panel.elm --ext=generics",
+      })
+final class Expand implements Callable<Integer> {
+    @Parameters(arity = "1..*", description = "Target .elm file (first) plus any sibling modules it imports.")
+    List<Path> files;
+
+    @Option(names = "--project", description = "Optional elm.json or project dir to pull in sibling/dep sources.")
+    Path project;
+
+    @Option(names = "--registry", description = "Package cache for dependency sources.")
+    Path registry;
+
+    @Option(names = "--ext", description = "Comma-separated language extensions (default: generics).")
+    String ext = "generics";
+
+    @Override
+    public Integer call() throws IOException {
+      pl.matsuo.elm.config.Extensions extensions = Main.resolveExtensions(ext, project);
+      String target = Files.readString(files.get(0));
+      List<String> others = new ArrayList<>();
+      if (project != null) {
+        Path reg = registry != null ? registry : pl.matsuo.elm.pkg.Installer.defaultRegistryRoot();
+        others.addAll(pl.matsuo.elm.project.ProjectLoader.loadSources(project, reg));
+      }
+      for (int i = 1; i < files.size(); i++) {
+        others.add(Files.readString(files.get(i)));
+      }
+      System.out.print(
+          pl.matsuo.elm.generics.GenericElaborator.expandToSource(target, others, extensions));
+      return 0;
     }
   }
 
@@ -450,14 +493,19 @@ final class Format implements Callable<Integer> {
         description = "Don't write; exit non-zero if any file isn't already formatted (for CI).")
     boolean check;
 
+    @Option(names = "--ext", description = "Comma-separated language extensions (e.g. generics).")
+    String ext;
+
     @Override
     public Integer call() throws IOException {
+      pl.matsuo.elm.config.Extensions extensions =
+          Main.resolveExtensions(ext, project ? path : null);
       if (project) {
         int n = 0;
         int unformatted = 0;
         for (Path p : pl.matsuo.elm.fmt.Formatter.projectFiles(path)) {
           String original = Files.readString(p);
-          String out = pl.matsuo.elm.fmt.Formatter.format(original);
+          String out = pl.matsuo.elm.fmt.Formatter.format(original, extensions);
           if (check && !out.equals(original)) {
             System.out.println(p + " is not formatted");
             unformatted++;
@@ -476,7 +524,7 @@ final class Format implements Callable<Integer> {
         System.out.println((write ? "Formatted " : "Checked ") + n + " file(s)");
       } else {
         String original = Files.readString(path);
-        String out = pl.matsuo.elm.fmt.Formatter.format(original);
+        String out = pl.matsuo.elm.fmt.Formatter.format(original, extensions);
         if (check) {
           boolean formatted = out.equals(original);
           System.out.println(path + (formatted ? " is formatted" : " is not formatted"));

@@ -20,6 +20,7 @@ import pl.matsuo.elm.parser.Parser;
 public final class BytecodeInterpreter {
 
   private final RuntimeEnv env;
+  private final Map<String, Object> globals;
   private final BytecodeCompiler compiler = new BytecodeCompiler();
   private final Scope rootScope = Scope.root();
 
@@ -63,7 +64,8 @@ public final class BytecodeInterpreter {
       }
     }
     this.moduleName = primary.name();
-    this.env = new RuntimeEnv(Prelude.builtins(), unqualified, aliases, ctorArity, recordCtors, moduleName);
+    this.globals = new HashMap<>(Prelude.builtins());
+    this.env = new RuntimeEnv(globals, unqualified, aliases, ctorArity, recordCtors, moduleName);
     // Per-module constructor tables so a qualified `Mod.Ctor` resolves to its defining module, not
     // a same-named constructor from another module merged into the flat tables above.
     java.util.Map<String, RuntimeEnv.ModuleCtors> moduleCtors = new HashMap<>();
@@ -92,7 +94,8 @@ public final class BytecodeInterpreter {
     this.recordCtors = new HashMap<>(program.recordCtors());
     this.unqualified = new HashMap<>(program.unqualified());
     this.aliases = new HashMap<>(program.aliases());
-    this.env = new RuntimeEnv(Prelude.builtins(), unqualified, aliases, ctorArity, recordCtors, moduleName);
+    this.globals = new HashMap<>(Prelude.builtins());
+    this.env = new RuntimeEnv(globals, unqualified, aliases, ctorArity, recordCtors, moduleName);
     for (BytecodeProgram.Def def : program.defs()) {
       defs.add(def);
       defineFromChunk(def.name(), def.chunk());
@@ -101,6 +104,22 @@ public final class BytecodeInterpreter {
 
   public static BytecodeInterpreter load(String source) {
     return new BytecodeInterpreter(Parser.parseModule(source));
+  }
+
+  public static BytecodeInterpreter load(
+      String source, pl.matsuo.elm.config.Extensions extensions) {
+    if (extensions == null || extensions.isStandard()) {
+      return load(source);
+    }
+    List<Module> modules =
+        pl.matsuo.elm.generics.GenericElaborator.elaborateSources(List.of(source), extensions);
+    // Put the entry module first (BytecodeInterpreter treats modules.get(0) as primary).
+    List<Module> ordered = new java.util.ArrayList<>();
+    ordered.add(modules.get(modules.size() - 1));
+    for (int i = 0; i < modules.size() - 1; i++) {
+      ordered.add(modules.get(i));
+    }
+    return new BytecodeInterpreter(ordered);
   }
 
   /** Compiles several module sources into one program (a flat merge; the first source is primary). */
@@ -135,7 +154,8 @@ public final class BytecodeInterpreter {
       if (d instanceof Decl.Value v && !v.params().isEmpty()) {
         Chunk chunk = compiler.compileChunk(v.params(), v.body(), v.name());
         defs.add(new BytecodeProgram.Def(v.name(), chunk));
-        defineFromChunk(v.name(), chunk);
+        Object val = defineFromChunk(v.name(), chunk);
+        globals.put(module.name() + "." + v.name(), val);
       }
     }
   }
@@ -147,19 +167,21 @@ public final class BytecodeInterpreter {
       if (d instanceof Decl.Value v && v.params().isEmpty()) {
         Chunk chunk = compiler.compileChunk(List.of(), v.body(), v.name());
         defs.add(new BytecodeProgram.Def(v.name(), chunk));
-        defineFromChunk(v.name(), chunk);
+        Object val = defineFromChunk(v.name(), chunk);
+        globals.put(module.name() + "." + v.name(), val);
       }
     }
   }
 
   /** Binds a top-level name to its chunk: a function (params) becomes a closure, a value (no params)
    *  a lazily-evaluated thunk — the same convention {@link #load} and {@link #fromProgram} share. */
-  private void defineFromChunk(String name, Chunk chunk) {
-    if (chunk.params().isEmpty()) {
-      env.defineTopLevel(name, new Thunk(() -> VM.run(chunk, rootScope.child(), env)));
-    } else {
-      env.defineTopLevel(name, new BytecodeClosure(chunk, rootScope, env));
-    }
+  private Object defineFromChunk(String name, Chunk chunk) {
+    Object val =
+        chunk.params().isEmpty()
+            ? new Thunk(() -> VM.run(chunk, rootScope.child(), env))
+            : new BytecodeClosure(chunk, rootScope, env);
+    env.defineTopLevel(name, val);
+    return val;
   }
 
   public Object value(String name) {
