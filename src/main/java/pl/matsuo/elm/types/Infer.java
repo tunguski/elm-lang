@@ -364,6 +364,10 @@ public final class Infer {
         AliasDef def = new AliasDef(ta.params(), ta.type());
         aliases.put(ta.name(), def);
         declaredAliases.put(ta.name(), def);
+      } else if (d instanceof Decl.Union u) {
+        // A module's own custom type shadows any imported type alias with the same simple name.
+        // Qualified references (e.g. `Fuzz.Fuzzer`) still resolve via `moduleAliasesByModule`.
+        aliases.remove(u.name());
       }
     }
     // Mirror the runtime's import resolution so exposed names resolve during inference.

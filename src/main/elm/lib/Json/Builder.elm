@@ -10,6 +10,7 @@ module Json.Builder exposing
     , modify
     , updateFields
     , rename
+    , fallbackKey
     , withCodec
     , withEncoder
     , withDecoder
@@ -20,6 +21,8 @@ module Json.Builder exposing
     , optional
     , omit
     , omitEncode
+    , omitWhen
+    , omitNothing
     , include
     , extraEncode
     , extraDecode
@@ -102,6 +105,12 @@ rename f newKey =
     modify f (\fc -> { fc | jsonKey = newKey })
 
 
+{-| Add a legacy/alias JSON key to try during decoding if the primary key is absent. -}
+fallbackKey : Field fields (FieldCodec r a) -> String -> RecordBuilder r fields -> RecordBuilder r fields
+fallbackKey f legacyKey =
+    modify f (\fc -> { fc | fallbackKeys = fc.fallbackKeys ++ [ legacyKey ] })
+
+
 withCodec : Field fields (FieldCodec r a) -> Codec a -> RecordBuilder r fields -> RecordBuilder r fields
 withCodec f codec =
     modify f (\fc -> { fc | encode = Codec.encode codec, decode = Codec.decoder codec })
@@ -174,6 +183,26 @@ omit f fallback =
 omitEncode : Field fields (FieldCodec r a) -> RecordBuilder r fields -> RecordBuilder r fields
 omitEncode f =
     modify f (\fc -> { fc | omitOnEncode = True })
+
+
+{-| Omit this field from the encoded JSON object whenever `pred value` is `True`. -}
+omitWhen : Field fields (FieldCodec r a) -> (a -> Bool) -> RecordBuilder r fields -> RecordBuilder r fields
+omitWhen f pred =
+    modify f (\fc -> { fc | omitWhen = Just pred })
+
+
+{-| Omit a `Maybe a` field from the encoded JSON object when `Nothing`, and default missing/null
+keys to `Nothing` when decoding. -}
+omitNothing : Field fields (FieldCodec r (Maybe a)) -> RecordBuilder r fields -> RecordBuilder r fields
+omitNothing f =
+    modify f
+        (\fc ->
+            { fc
+                | default = Just Nothing
+                , omitOnDecode = False
+                , omitWhen = Just (\m -> m == Nothing)
+            }
+        )
 
 
 include : Field fields (FieldCodec r a) -> RecordBuilder r fields -> RecordBuilder r fields

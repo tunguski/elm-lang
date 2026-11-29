@@ -36,6 +36,8 @@ module Json.Codec exposing
     , maybe
     , result
     , dict
+    , stringDict
+    , intDict
     , set
     , array
     , tuple2
@@ -123,6 +125,8 @@ type alias UnionConfig =
     , argsField : String
     , nullaryAsString : Bool
     , renameTag : String -> String
+    , unwrapNewtype : Bool
+    , flattenRecordPayload : Bool
     }
 
 
@@ -132,6 +136,8 @@ defaultUnionConfig =
     , argsField = "$args"
     , nullaryAsString = False
     , renameTag = identity
+    , unwrapNewtype = False
+    , flattenRecordPayload = False
     }
 
 
@@ -201,9 +207,22 @@ andThenMap toA fromA codec =
 
 lazy : (() -> Codec a) -> Codec a
 lazy thunk =
-    custom
-        (\a -> encode (thunk ()) a)
-        (D.lazy (\() -> decoder (thunk ())))
+    Codec
+        { encode = \a -> encode (thunk ()) a
+        , decoder = D.lazy (\() -> decoder (thunk ()))
+        , unionRebuilder =
+            Just
+                (\cfg ->
+                    case thunk () of
+                        Codec inner ->
+                            case inner.unionRebuilder of
+                                Just rebuild ->
+                                    rebuild cfg
+
+                                Nothing ->
+                                    Codec inner
+                )
+        }
 
 
 
@@ -305,6 +324,44 @@ dict keyCodec valCodec =
         )
 
 
+{-| JSON-object codec for `Dict String v` (`{"k": v, ...}`), unlike `dict` which encodes `[[k, v]]`. -}
+stringDict : Codec v -> Codec (Dict String v)
+stringDict valCodec =
+    custom
+        (E.dict identity (encode valCodec))
+        (D.dict (decoder valCodec))
+
+
+{-| JSON-object codec for `Dict Int v` with decimal string keys (`{"0": v, "1": v}`). -}
+intDict : Codec v -> Codec (Dict Int v)
+intDict valCodec =
+    custom
+        (E.dict String.fromInt (encode valCodec))
+        (D.keyValuePairs (decoder valCodec)
+            |> D.andThen
+                (\pairs ->
+                    let
+                        parsePair ( k, v ) acc =
+                            case ( acc, String.toInt k ) of
+                                ( Ok d, Just n ) ->
+                                    Ok (Dict.insert n v d)
+
+                                ( Err e, _ ) ->
+                                    Err e
+
+                                ( _, Nothing ) ->
+                                    Err ("Expected integer object key, got: " ++ k)
+                    in
+                    case List.foldl parsePair (Ok Dict.empty) pairs of
+                        Ok d ->
+                            D.succeed d
+
+                        Err err ->
+                            D.fail err
+                )
+        )
+
+
 set : Codec a -> Codec (Set a)
 set itemCodec =
     bimap Set.toList Set.fromList (list itemCodec)
@@ -372,8 +429,10 @@ recordFinish (DirectAcc acc) =
 
 type UnionAcc u match
     = UnionAcc
-        { makeMatch : UnionConfig -> match
+        { makeMatch : UnionConfig -> Int -> match
         , makeDecoders : UnionConfig -> List ( String, D.Decoder u )
+        , variantCount : Int
+        , singlePayloadDecoder : Maybe (D.Decoder u)
         }
 
 
@@ -397,32 +456,79 @@ encodeVariant cfg rawTag args =
             ]
 
 
+encodeVariant1 : UnionConfig -> Int -> String -> E.Value -> E.Value
+encodeVariant1 cfg totalVariants rawTag argVal =
+    if cfg.unwrapNewtype && totalVariants == 1 then
+        argVal
+
+    else if cfg.flattenRecordPayload then
+        case D.decodeValue (D.keyValuePairs D.value) argVal of
+            Ok pairs ->
+                E.object (( cfg.tagField, E.string (cfg.renameTag rawTag) ) :: pairs)
+
+            Err _ ->
+                encodeVariant cfg rawTag [ argVal ]
+
+    else
+        encodeVariant cfg rawTag [ argVal ]
+
+
 unionStart : match -> UnionAcc u match
 unionStart matcher =
-    UnionAcc { makeMatch = \_ -> matcher, makeDecoders = \_ -> [] }
+    UnionAcc
+        { makeMatch = \_ _ -> matcher
+        , makeDecoders = \_ -> []
+        , variantCount = 0
+        , singlePayloadDecoder = Nothing
+        }
 
 
 variant0 : String -> u -> UnionAcc u (E.Value -> rest) -> UnionAcc u rest
 variant0 rawTag ctor (UnionAcc acc) =
     UnionAcc
-        { makeMatch = \cfg -> acc.makeMatch cfg (encodeVariant cfg rawTag [])
+        { makeMatch = \cfg total -> acc.makeMatch cfg total (encodeVariant cfg rawTag [])
         , makeDecoders =
             \cfg ->
                 acc.makeDecoders cfg ++ [ ( cfg.renameTag rawTag, D.succeed ctor ) ]
+        , variantCount = acc.variantCount + 1
+        , singlePayloadDecoder = Nothing
         }
 
 
 variant1 : String -> (a -> u) -> Codec a -> UnionAcc u ((a -> E.Value) -> rest) -> UnionAcc u rest
 variant1 rawTag ctor c0 (UnionAcc acc) =
+    let
+        nextCount =
+            acc.variantCount + 1
+
+        directDec =
+            D.map ctor (decoder c0)
+    in
     UnionAcc
-        { makeMatch = \cfg -> acc.makeMatch cfg (\a0 -> encodeVariant cfg rawTag [ encode c0 a0 ])
+        { makeMatch =
+            \cfg total ->
+                acc.makeMatch cfg total (\a0 -> encodeVariant1 cfg total rawTag (encode c0 a0))
         , makeDecoders =
             \cfg ->
                 acc.makeDecoders cfg
                     ++ [ ( cfg.renameTag rawTag
-                         , D.field cfg.argsField (D.map ctor (D.index 0 (decoder c0)))
+                         , if cfg.flattenRecordPayload then
+                            D.oneOf
+                                [ D.field cfg.argsField (D.map ctor (D.index 0 (decoder c0)))
+                                , directDec
+                                ]
+
+                           else
+                            D.field cfg.argsField (D.map ctor (D.index 0 (decoder c0)))
                          )
                        ]
+        , variantCount = nextCount
+        , singlePayloadDecoder =
+            if nextCount == 1 then
+                Just directDec
+
+            else
+                Nothing
         }
 
 
@@ -436,7 +542,7 @@ variant2 :
 variant2 rawTag ctor c0 c1 (UnionAcc acc) =
     UnionAcc
         { makeMatch =
-            \cfg -> acc.makeMatch cfg (\a0 a1 -> encodeVariant cfg rawTag [ encode c0 a0, encode c1 a1 ])
+            \cfg total -> acc.makeMatch cfg total (\a0 a1 -> encodeVariant cfg rawTag [ encode c0 a0, encode c1 a1 ])
         , makeDecoders =
             \cfg ->
                 acc.makeDecoders cfg
@@ -448,6 +554,8 @@ variant2 rawTag ctor c0 c1 (UnionAcc acc) =
                             )
                          )
                        ]
+        , variantCount = acc.variantCount + 1
+        , singlePayloadDecoder = Nothing
         }
 
 
@@ -462,8 +570,8 @@ variant3 :
 variant3 rawTag ctor c0 c1 c2 (UnionAcc acc) =
     UnionAcc
         { makeMatch =
-            \cfg ->
-                acc.makeMatch cfg
+            \cfg total ->
+                acc.makeMatch cfg total
                     (\a0 a1 a2 ->
                         encodeVariant cfg rawTag [ encode c0 a0, encode c1 a1, encode c2 a2 ]
                     )
@@ -479,6 +587,8 @@ variant3 rawTag ctor c0 c1 c2 (UnionAcc acc) =
                             )
                          )
                        ]
+        , variantCount = acc.variantCount + 1
+        , singlePayloadDecoder = Nothing
         }
 
 
@@ -494,8 +604,8 @@ variant4 :
 variant4 rawTag ctor c0 c1 c2 c3 (UnionAcc acc) =
     UnionAcc
         { makeMatch =
-            \cfg ->
-                acc.makeMatch cfg
+            \cfg total ->
+                acc.makeMatch cfg total
                     (\a0 a1 a2 a3 ->
                         encodeVariant cfg rawTag [ encode c0 a0, encode c1 a1, encode c2 a2, encode c3 a3 ]
                     )
@@ -512,6 +622,8 @@ variant4 rawTag ctor c0 c1 c2 c3 (UnionAcc acc) =
                             )
                          )
                        ]
+        , variantCount = acc.variantCount + 1
+        , singlePayloadDecoder = Nothing
         }
 
 
@@ -528,8 +640,8 @@ variant5 :
 variant5 rawTag ctor c0 c1 c2 c3 c4 (UnionAcc acc) =
     UnionAcc
         { makeMatch =
-            \cfg ->
-                acc.makeMatch cfg
+            \cfg total ->
+                acc.makeMatch cfg total
                     (\a0 a1 a2 a3 a4 ->
                         encodeVariant cfg
                             rawTag
@@ -549,6 +661,8 @@ variant5 rawTag ctor c0 c1 c2 c3 c4 (UnionAcc acc) =
                             )
                          )
                        ]
+        , variantCount = acc.variantCount + 1
+        , singlePayloadDecoder = Nothing
         }
 
 
@@ -566,8 +680,8 @@ variant6 :
 variant6 rawTag ctor c0 c1 c2 c3 c4 c5 (UnionAcc acc) =
     UnionAcc
         { makeMatch =
-            \cfg ->
-                acc.makeMatch cfg
+            \cfg total ->
+                acc.makeMatch cfg total
                     (\a0 a1 a2 a3 a4 a5 ->
                         encodeVariant cfg
                             rawTag
@@ -588,6 +702,8 @@ variant6 rawTag ctor c0 c1 c2 c3 c4 c5 (UnionAcc acc) =
                             )
                          )
                        ]
+        , variantCount = acc.variantCount + 1
+        , singlePayloadDecoder = Nothing
         }
 
 
@@ -606,8 +722,8 @@ variant7 :
 variant7 rawTag ctor c0 c1 c2 c3 c4 c5 c6 (UnionAcc acc) =
     UnionAcc
         { makeMatch =
-            \cfg ->
-                acc.makeMatch cfg
+            \cfg total ->
+                acc.makeMatch cfg total
                     (\a0 a1 a2 a3 a4 a5 a6 ->
                         encodeVariant cfg
                             rawTag
@@ -629,6 +745,8 @@ variant7 rawTag ctor c0 c1 c2 c3 c4 c5 c6 (UnionAcc acc) =
                             )
                          )
                        ]
+        , variantCount = acc.variantCount + 1
+        , singlePayloadDecoder = Nothing
         }
 
 
@@ -648,8 +766,8 @@ variant8 :
 variant8 rawTag ctor c0 c1 c2 c3 c4 c5 c6 c7 (UnionAcc acc) =
     UnionAcc
         { makeMatch =
-            \cfg ->
-                acc.makeMatch cfg
+            \cfg total ->
+                acc.makeMatch cfg total
                     (\a0 a1 a2 a3 a4 a5 a6 a7 ->
                         encodeVariant cfg
                             rawTag
@@ -672,6 +790,8 @@ variant8 rawTag ctor c0 c1 c2 c3 c4 c5 c6 c7 (UnionAcc acc) =
                             )
                          )
                        ]
+        , variantCount = acc.variantCount + 1
+        , singlePayloadDecoder = Nothing
         }
 
 
@@ -692,17 +812,22 @@ unionFinish (UnionAcc acc) =
                             D.fail ("Unknown tag: " ++ tag)
 
                 tagDecoder =
-                    if cfg.nullaryAsString then
-                        D.oneOf
-                            [ D.string |> D.andThen dispatchTag
-                            , D.field cfg.tagField D.string |> D.andThen dispatchTag
-                            ]
+                    case ( cfg.unwrapNewtype && acc.variantCount == 1, acc.singlePayloadDecoder ) of
+                        ( True, Just directDec ) ->
+                            directDec
 
-                    else
-                        D.field cfg.tagField D.string |> D.andThen dispatchTag
+                        _ ->
+                            if cfg.nullaryAsString then
+                                D.oneOf
+                                    [ D.string |> D.andThen dispatchTag
+                                    , D.field cfg.tagField D.string |> D.andThen dispatchTag
+                                    ]
+
+                            else
+                                D.field cfg.tagField D.string |> D.andThen dispatchTag
             in
             Codec
-                { encode = acc.makeMatch cfg
+                { encode = acc.makeMatch cfg acc.variantCount
                 , decoder = tagDecoder
                 , unionRebuilder = Just buildWith
                 }
@@ -717,6 +842,7 @@ unionFinish (UnionAcc acc) =
 type alias FieldCodec r a =
     { elmName : String
     , jsonKey : String
+    , fallbackKeys : List String
     , get : r -> a
     , set : a -> r -> r
     , customSet : Maybe (a -> r -> r)
@@ -725,6 +851,7 @@ type alias FieldCodec r a =
     , default : Maybe a
     , omitOnEncode : Bool
     , omitOnDecode : Bool
+    , omitWhen : Maybe (a -> Bool)
     }
 
 
@@ -753,6 +880,7 @@ initField : Field r a -> Codec a -> FieldCodec r a
 initField f ca =
     { elmName = f.name
     , jsonKey = f.name
+    , fallbackKeys = []
     , get = f.get
     , set = f.set
     , customSet = Nothing
@@ -761,6 +889,7 @@ initField f ca =
     , default = Nothing
     , omitOnEncode = False
     , omitOnDecode = False
+    , omitWhen = Nothing
     }
 
 
@@ -787,7 +916,23 @@ compileField fc (CompileAcc acc) =
                 Nothing
 
             else
-                Just ( fc.jsonKey, fc.encode (fc.get r) )
+                let
+                    val =
+                        fc.get r
+                in
+                case fc.omitWhen of
+                    Just pred ->
+                        if pred val then
+                            Nothing
+
+                        else
+                            Just ( fc.jsonKey, fc.encode val )
+
+                    Nothing ->
+                        Just ( fc.jsonKey, fc.encode val )
+
+        keyDecoders =
+            List.map (\k -> D.field k fc.decode) (fc.jsonKey :: fc.fallbackKeys)
 
         valDec =
             if fc.omitOnDecode then
@@ -799,12 +944,15 @@ compileField fc (CompileAcc acc) =
                         D.fail ("Omitted field '" ++ fc.elmName ++ "' has no default value")
 
             else
-                case fc.default of
-                    Just fallback ->
-                        D.oneOf [ D.field fc.jsonKey fc.decode, D.succeed fallback ]
-
-                    Nothing ->
+                case ( fc.fallbackKeys, fc.default ) of
+                    ( [], Nothing ) ->
                         D.field fc.jsonKey fc.decode
+
+                    ( _, Just fallback ) ->
+                        D.oneOf (keyDecoders ++ [ D.succeed fallback ])
+
+                    ( _, Nothing ) ->
+                        D.oneOf keyDecoders
     in
     CompileAcc
         { encodeFields = acc.encodeFields ++ [ encFn ]

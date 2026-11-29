@@ -247,7 +247,14 @@ customCodec =
 - Standalone one-way protocols **`JC.EncoderOf`** and **`JC.DecoderOf`** are available for
   encode-only or decode-only DTOs.
 - Custom types default to `{ "$tag": "Member", "$args": [ 7 ] }` and can be customized with
-  `JC.withUnionConfig` (`tagField`, `argsField`, `nullaryAsString`, `renameTag`).
+  `JC.withUnionConfig` (`tagField`, `argsField`, `nullaryAsString`, `renameTag`, `unwrapNewtype`,
+  `flattenRecordPayload`).
+- **Additional wire-format modifiers (`Json.Builder` & `Json.Codec`)**:
+  - `JB.fallbackKey #field "legacyKey"` — falls back to one or more legacy JSON keys on decode.
+  - `JB.omitNothing #field` / `JB.omitWhen #field pred` — omits the key on encode when `Nothing` (or predicate holds) and defaults missing keys to `Nothing` on decode.
+  - `JC.stringDict valCodec` / `JC.intDict valCodec` — JSON-object-encoded `Dict String v` / `Dict Int v`.
+  - `unwrapNewtype = True` — unwraps single-constructor, 1-arg unions (`type Comment = Comment { ... }`) directly to their payload JSON.
+  - `flattenRecordPayload = True` — internally-tagged named-field unions (`{"t":"slider","min":0,"max":1}`).
 
 ### 4.3 Generic TEA Composition (`Tea`)
 
@@ -267,7 +274,8 @@ instance Tea.Component Model where
 ```
 
 Built-in container instances in [`Tea.elm`](../src/main/elm/lib/Tea.elm) automatically support
-dynamic keyed panels (`Dict comparable child`) and optional panels (`Maybe child`).
+dynamic keyed panels (`Dict comparable child`), indexed lists (`List child`), and optional panels
+(`Maybe child`), matching only when the inner `child` type itself has a `Tea.Component` instance.
 
 #### Default routing via `Tea.MsgOf` (zero wrapper constructors)
 ```elm
@@ -306,11 +314,15 @@ router =
         |> Tea.build
 ```
 
-Wire `update`, `subscriptions`, and `view` with `Tea.update`, `Tea.subscriptions`, `Tea.view`, and
-`Tea.initSlot`. `Tea.Router` also works on sum-type models (`type Doc = Primary Panel.Model | Secondary Panel.Model`).
+Wire `update`, `subscriptions`, and `view` with `Tea.update`, `Tea.subscriptions`, `Tea.view`,
+`Tea.viewUnion`, and `Tea.initSlot`. `Tea.Router` also works on sum-type models
+(`type Doc = Primary Panel.Model | Secondary Panel.Model`).
 
 #### Optional explicit `Msg` mapping (`Tea.ExplicitRouter`)
-If you prefer explicit constructors in `Msg` (`Left Panel.Msg | Right Panel.Msg | SetTitle String`):
+If you prefer explicit constructors in `Msg` (`Left Panel.Msg | Right Panel.Msg | SetTitle String`),
+`Tea.ExplicitRouter` supports both closed record models and custom union models (matching variants
+by constructor name or uniquely by child `Msg` type), with `Tea.explicitView` and
+`Tea.explicitViewUnion`:
 
 ```elm
 router : Tea.ExplicitRouterOf Model Msg
@@ -325,30 +337,40 @@ update =
     Tea.updateWith router fallbackUpdate
 ```
 
-#### `OutMsg`-style child components (`Tea.ComponentWithOut`)
-Children returning `( model, Cmd msg, Maybe outMsg )` expose a `Tea.ComponentWithOut model msg outMsg`
-record, register a default `Tea.Component` via `Tea.ignoreOut`, and attach parent handlers via
-`Tea.withOut` / `Tea.withOutExplicit` (running the child's `update` once and batching both `Cmd`s).
+#### `OutMsg` and Context-Reading Child Components (`Tea.ComponentWithOut`, `Tea.ComponentWithContext`)
+- Children returning `( model, Cmd msg, Maybe outMsg )` expose a `Tea.ComponentWithOut model msg outMsg`
+  record, register a default `Tea.Component` via `Tea.ignoreOut`, and attach parent handlers via
+  `Tea.withOut` / `Tea.withOutExplicit` (running the child's `update` once and batching both `Cmd`s).
+- Children reading parent-supplied context (`ctx -> msg -> model -> ( model, Cmd msg )`) expose a
+  `Tea.ComponentWithContext ctx model msg` record and attach via `Tea.withContext` /
+  `Tea.withContextExplicit`.
 
-### 4.4 Restricted-Type Protocol Example (`Enum`)
+### 4.4 `Enum`, Dense `Enum.Table`, and Payload `Enum.TagName`
 
-[`Enum.elm`](../src/main/elm/lib/Enum.elm) defines only `unionStart`, `variant0`, and `unionFinish`:
+[`Enum.elm`](../src/main/elm/lib/Enum.elm) provides:
+- **`Enum a`** (nullary custom types only): `all`, `size`, `index`, `fromIndex`, `toString`,
+  `fromString`, `fromStringLower`, `fromBy`, `next`.
+- **`Enum.Table a v`**: $O(1)$ `Array`-backed total lookup tables (`table`, `get`, `set`,
+  `mapTable`, `toList`).
+- **`Enum.TagName a`**: works on **any** custom type (0–8 payload args, ignoring payload types via
+  `variantArgs = ignore`) to derive `tagName : a -> String` and `tagIndex : a -> Int`.
 
-```elm
-import Enum
+### 4.5 Additional Bundled Generic Protocols
 
-type Color = Red | Green | Blue
+All built purely in Elm on top of the same `protocol` / `instance` / `derive` / `#field` primitives
+and auto-resolved whenever `--ext=generics` is enabled:
 
-colorEnum : Enum.Enum Color
-colorEnum =
-    derive Enum.Enum Color
--- Enum.all colorEnum        == [ Red, Green, Blue ]
--- Enum.fromString colorEnum "Green" == Just Green
-```
-
-Attempting `derive Enum.Enum` on a record or on a union with payload arguments fails at compile
-time, demonstrating the exact pattern for future restricted generic features (such as flat SQL row
-decoders or CSV codecs).
+| Library | Protocol / API | Purpose |
+|---|---|---|
+| [`Default.elm`](../src/main/elm/lib/Default.elm) | `derive Default.Default R` | Zero/empty default values for records (`Default.value`). |
+| [`Db/Generic.elm`](../src/main/elm/lib/Db/Generic.elm) | `derive Db.Generic.RowDecoder R` | Positional SQL `Db.RowDecoder` for records (`Int`, `Float`, `String`, `Bool`, `Maybe`). |
+| [`Kv/Codec.elm`](../src/main/elm/lib/Kv/Codec.elm) | `derive Kv.Codec.CodecOf R` | Builder-capable `key=value` line config codec (`parse`, `format`, `rename`, `optional`, `omit`). |
+| [`Form/Editor.elm`](../src/main/elm/lib/Form/Editor.elm) | `derive Form.Editor.EditorOf R` | Declarative builder-style HTML record form/inspector (`label`, `range`, `intRange`, `color`, `textarea`, `select`, `hide`, `view`). |
+| [`Combine.elm`](../src/main/elm/lib/Combine.elm) | `derive Combine.Semigroup R`, `derive Combine.Average R` | Field-by-field record merging (`combine`, right-biased `Maybe` override) and numeric record averaging (`average`). |
+| [`Fuzz/Generic.elm`](../src/main/elm/lib/Fuzz/Generic.elm) | `derive Fuzz.Generic.Fuzzer T` | Generic `Fuzz.Fuzzer` derivation for records and custom unions. |
+| [`Record.elm`](../src/main/elm/lib/Record.elm) | `derive Record.Table R` | Homogeneous record reflection (`keys`, `values`, `toPairs`, `mapValues`, `fromDict`); statically rejects mixed-type records. |
+| [`Prism.elm`](../src/main/elm/lib/Prism.elm) | `Prism s a`, `Prism.composeField` | First-class union prisms composing cleanly with `#field` lenses. |
+| [`Uniplate.elm`](../src/main/elm/lib/Uniplate.elm) | `derive Uniplate.Plate Expr` | Generic recursive AST traversal & rewriting (`children`, `descend`, `transform`, `transformTopDown`, `rewrite`, `universe`). |
 
 ---
 

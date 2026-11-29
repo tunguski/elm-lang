@@ -49,7 +49,18 @@ public final class BundledLibs {
           Map.entry("Json.Builder", "/elm/lib/Json/Builder.elm"),
           Map.entry("Json.SetterMap", "/elm/lib/Json/SetterMap.elm"),
           Map.entry("Tea", "/elm/lib/Tea.elm"),
-          Map.entry("Enum", "/elm/lib/Enum.elm"));
+          Map.entry("Enum", "/elm/lib/Enum.elm"),
+          Map.entry("Default", "/elm/lib/Default.elm"),
+          Map.entry("Db", "/elm/lib/Db.elm"),
+          Map.entry("Db.Generic", "/elm/lib/Db/Generic.elm"),
+          Map.entry("Kv.Codec", "/elm/lib/Kv/Codec.elm"),
+          Map.entry("Form.Editor", "/elm/lib/Form/Editor.elm"),
+          Map.entry("Combine", "/elm/lib/Combine.elm"),
+          Map.entry("Fuzz", "/elm/lib/Fuzz.elm"),
+          Map.entry("Fuzz.Generic", "/elm/lib/Fuzz/Generic.elm"),
+          Map.entry("Record", "/elm/lib/Record.elm"),
+          Map.entry("Prism", "/elm/lib/Prism.elm"),
+          Map.entry("Uniplate", "/elm/lib/Uniplate.elm"));
 
   private static final Pattern MODULE = Pattern.compile("(?m)^module\\s+([A-Za-z0-9_.]+)");
   private static final Pattern IMPORT = Pattern.compile("(?m)^import\\s+([A-Za-z0-9_.]+)");

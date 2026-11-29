@@ -1,6 +1,7 @@
 module Tea exposing
     ( Component
     , ComponentWithOut
+    , ComponentWithContext
     , Slot
     , UnionSlot
     , Router(..)
@@ -14,6 +15,7 @@ module Tea exposing
     , ignoreOut
     , dictComponent
     , maybeComponent
+    , listComponent
     , mount
     , toBuilder
     , build
@@ -27,6 +29,7 @@ module Tea exposing
     , view
     , viewUnion
     , explicitView
+    , explicitViewUnion
     , initSlot
     , dispatchSlot
     , after
@@ -35,6 +38,7 @@ module Tea exposing
     , withUpdate
     , withSubscriptions
     , withOut
+    , withContext
     , override
     , afterExplicit
     , afterWithExplicit
@@ -42,6 +46,7 @@ module Tea exposing
     , withUpdateExplicit
     , withSubscriptionsExplicit
     , withOutExplicit
+    , withContextExplicit
     , overrideExplicit
     , makeSlot
     , makeUnionSlot
@@ -76,6 +81,14 @@ type alias Component model msg =
 type alias ComponentWithOut model msg outMsg =
     { update : msg -> model -> ( model, Cmd msg, Maybe outMsg )
     , subscriptions : model -> Sub msg
+    }
+
+
+{-| A child component whose `update` and `subscriptions` read a parent-supplied context `ctx`
+(e.g. backend/config/editor files). Wire onto a slot via `Tea.withContext` / `Tea.withContextExplicit`. -}
+type alias ComponentWithContext ctx model msg =
+    { update : ctx -> msg -> model -> ( model, Cmd msg )
+    , subscriptions : ctx -> model -> Sub msg
     }
 
 
@@ -154,6 +167,44 @@ maybeComponent childComp =
                     Sub.none
     }
 
+
+
+{-| Parameterized `Tea.Component` combinator for indexed lists of child components (`List child`). -}
+listComponent : Component child childMsg -> Component (List child) ( Int, childMsg )
+listComponent childComp =
+    { update =
+        \( idx, subMsg ) items ->
+            let
+                step i item ( acc, cmds ) =
+                    if i == idx then
+                        let
+                            ( nextItem, cmd ) =
+                                childComp.update subMsg item
+                        in
+                        ( nextItem :: acc, Cmd.map (\m -> ( idx, m )) cmd :: cmds )
+
+                    else
+                        ( item :: acc, cmds )
+
+                go i xs acc cmds =
+                    case xs of
+                        [] ->
+                            ( List.reverse acc, Cmd.batch (List.reverse cmds) )
+
+                        x :: rest ->
+                            let
+                                ( acc2, cmds2 ) =
+                                    step i x ( acc, cmds )
+                            in
+                            go (i + 1) rest acc2 cmds2
+            in
+            go 0 items [] []
+    , subscriptions =
+        \items ->
+            items
+                |> List.indexedMap (\i item -> Sub.map (\m -> ( i, m )) (childComp.subscriptions item))
+                |> Sub.batch
+    }
 
 
 -- SLOTS & ROUTERS
@@ -452,6 +503,20 @@ explicitView (ExplicitRouter (ExplicitRouterBuilder r)) slotField childView mode
     Html.map (\cm -> slot.toParent (slot.wrap cm)) (childView (slot.get model))
 
 
+{-| Map a child view rendered for a matched union-model variant into `Html parentMsg` for an `ExplicitRouter`. -}
+explicitViewUnion :
+    ExplicitRouter parent parentMsg slots
+    -> Field slots (UnionSlot parent parentMsg child childMsg parentMsg)
+    -> Html childMsg
+    -> Html parentMsg
+explicitViewUnion (ExplicitRouter (ExplicitRouterBuilder r)) slotField html =
+    let
+        slot =
+            slotField.get r.slots
+    in
+    Html.map (\cm -> slot.toParent (slot.wrap cm)) html
+
+
 initSlot :
     Router parent parentMsg routeMsg slots
     -> Field slots (Slot parent parentMsg child childMsg routeMsg)
@@ -584,6 +649,47 @@ withOut f comp onOut =
         )
 
 
+{-| Wire a context-reading child component (`ComponentWithContext`) onto a slot, extracting the
+read-only `ctx` from the parent model on every `update` and `subscriptions` call. -}
+withContext :
+    Field slots (Slot parent parentMsg child childMsg routeMsg)
+    -> (parent -> ctx)
+    -> ComponentWithContext ctx child childMsg
+    -> RouterBuilder parent parentMsg routeMsg slots
+    -> RouterBuilder parent parentMsg routeMsg slots
+withContext f getCtx comp (RouterBuilder b) =
+    let
+        s =
+            f.get b.slots
+
+        updatedSlot =
+            { s
+                | onCustom =
+                    Just
+                        (\subMsg model ->
+                            let
+                                ( nextChild, childCmd ) =
+                                    comp.update (getCtx model) subMsg (s.get model)
+                            in
+                            ( s.set nextChild model
+                            , Cmd.map (\cm -> s.toParent (s.wrap cm)) childCmd
+                            )
+                        )
+            }
+    in
+    RouterBuilder
+        { b
+            | slots = f.set updatedSlot b.slots
+            , subs =
+                \slots model ->
+                    Sub.batch
+                        [ b.subs slots model
+                        , Sub.map (\cm -> updatedSlot.toParent (updatedSlot.wrap cm))
+                            (comp.subscriptions (getCtx model) (updatedSlot.get model))
+                        ]
+        }
+
+
 override :
     Field slots (Slot parent parentMsg child childMsg routeMsg)
     -> (childMsg -> parent -> ( parent, Cmd parentMsg ))
@@ -697,6 +803,46 @@ withOutExplicit f comp onOut =
         )
 
 
+{-| Wire a context-reading child component (`ComponentWithContext`) onto an `ExplicitRouter` slot. -}
+withContextExplicit :
+    Field slots (Slot parent parentMsg child childMsg parentMsg)
+    -> (parent -> ctx)
+    -> ComponentWithContext ctx child childMsg
+    -> ExplicitRouterBuilder parent parentMsg slots
+    -> ExplicitRouterBuilder parent parentMsg slots
+withContextExplicit f getCtx comp (ExplicitRouterBuilder b) =
+    let
+        s =
+            f.get b.slots
+
+        updatedSlot =
+            { s
+                | onCustom =
+                    Just
+                        (\subMsg model ->
+                            let
+                                ( nextChild, childCmd ) =
+                                    comp.update (getCtx model) subMsg (s.get model)
+                            in
+                            ( s.set nextChild model
+                            , Cmd.map (\cm -> s.toParent (s.wrap cm)) childCmd
+                            )
+                        )
+            }
+    in
+    ExplicitRouterBuilder
+        { b
+            | slots = f.set updatedSlot b.slots
+            , subs =
+                \slots model ->
+                    Sub.batch
+                        [ b.subs slots model
+                        , Sub.map (\cm -> updatedSlot.toParent (updatedSlot.wrap cm))
+                            (comp.subscriptions (getCtx model) (updatedSlot.get model))
+                        ]
+        }
+
+
 overrideExplicit :
     Field slots (Slot parent parentMsg child childMsg parentMsg)
     -> (childMsg -> parent -> ( parent, Cmd parentMsg ))
@@ -732,3 +878,8 @@ instance Component (Dict comparable child) where
 instance Component (Maybe child) where
     type Msg = Tea.Msg child
     value = maybeComponent
+
+
+instance Component (List child) where
+    type Msg = ( Int, Tea.Msg child )
+    value = listComponent

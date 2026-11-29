@@ -97,8 +97,7 @@ public final class Deriver {
     if (!wasRecursive) {
       return body;
     }
-    Expr lazyBody = app(hook(proto, "lazy"), lam(List.of(new Pattern.Unit()), body));
-    Decl def = new Decl.Value(recName, List.of(), lazyBody, Optional.empty(), pos);
+    Decl def = new Decl.Value(recName, List.of(), body, Optional.empty(), pos);
     return new Expr.Let(List.of(def), var(recName), pos);
   }
 
@@ -303,11 +302,13 @@ public final class Deriver {
             pos);
       }
       Expr step = app(app(hook(proto, hookName), str(v.name())), ctx.ctorRef(v.name(), pos));
-      for (int j = 0; j < arity; j++) {
-        Ty argTy = ctx.instantiateType(v.args().get(j), typeArgs);
-        Expr subInst =
-            deriveCore(argProto, argTy, appendPath(path, "variant `" + v.name() + "` arg " + (j + 1)));
-        step = app(step, subInst);
+      if (!proto.hookWord("variantArgs").equals("ignore")) {
+        for (int j = 0; j < arity; j++) {
+          Ty argTy = ctx.instantiateType(v.args().get(j), typeArgs);
+          Expr subInst =
+              deriveCore(argProto, argTy, appendPath(path, "variant `" + v.name() + "` arg " + (j + 1)));
+          step = app(step, subInst);
+        }
       }
       acc = app(step, acc);
     }
@@ -488,11 +489,6 @@ public final class Deriver {
     }
     Ty modelTy = Types.deepPrune(tup.items().get(0));
     Ty msgTy = Types.deepPrune(tup.items().get(1));
-    if (!(modelTy instanceof Ty.Record rec) || rec.tail() != null) {
-      throw new ElmTypeError(
-          "`Tea.ExplicitRouter` requires a closed record `Model`, got `" + Types.show(modelTy) + "`.",
-          pos);
-    }
     if (!(msgTy instanceof Ty.Con msgCon)) {
       throw new ElmTypeError(
           "`Tea.ExplicitRouter` requires a custom type `Msg`, got `" + Types.show(msgTy) + "`.",
@@ -506,6 +502,17 @@ public final class Deriver {
     Map<String, Ty> msgTypeArgs = new LinkedHashMap<>();
     for (int i = 0; i < msgUnion.params().size() && i < msgCon.args().size(); i++) {
       msgTypeArgs.put(msgUnion.params().get(i), msgCon.args().get(i));
+    }
+
+    if (modelTy instanceof Ty.Con) {
+      return deriveTeaExplicitUnionRouter(proto, modelTy, msgUnion, msgTypeArgs, path);
+    }
+    if (!(modelTy instanceof Ty.Record rec) || rec.tail() != null) {
+      throw new ElmTypeError(
+          "`Tea.ExplicitRouter` requires a closed record or custom union `Model`, got `"
+              + Types.show(modelTy)
+              + "`.",
+          pos);
     }
 
     String teaMod = proto.definingModule();
@@ -589,6 +596,118 @@ public final class Deriver {
         lam(
             List.of(new Pattern.Var(slotsParam), new Pattern.Var(modelParam)),
             app(qualVar("Sub", "batch"), new Expr.ListLit(subItems, pos)));
+
+    return app(
+        app(
+            app(qualVar(teaMod, "makeExplicitRouter"), new Expr.Record(slotFields, pos)),
+            tryRunFn),
+        subsFn);
+  }
+
+  /**
+   * Union-model explicit router: {@code derive Tea.ExplicitRouter ( StudioDoc, StudioMsg )}
+   * matches each 1-arg variant of {@code StudioDoc} whose payload has a {@code Tea.Component}
+   * instance against a 1-arg constructor of {@code StudioMsg} (matching by name {@code Variant} /
+   * {@code VariantMsg}, or uniquely by child message type).
+   */
+  private Expr deriveTeaExplicitUnionRouter(
+      ProtocolDef proto,
+      Ty modelTy,
+      Decl.Union msgUnion,
+      Map<String, Ty> msgTypeArgs,
+      String path) {
+    SynthesizedMsgUnion synth = ctx.synthesizeTeaMsgUnion(modelTy, pos);
+    String teaMod = proto.definingModule();
+    String slotsParam = "gen_slots";
+    String msgParam = "gen_msg";
+    String modelParam = "gen_model";
+
+    List<Expr.Record.Field> slotFields = new ArrayList<>();
+    List<Expr.Case.Branch> updateBranches = new ArrayList<>();
+    List<Expr.Case.Branch> subsBranches = new ArrayList<>();
+
+    for (SynthesizedMsgUnion.SlotMapping slot : synth.slots()) {
+      Decl.Union.Variant matchedVariant = null;
+      for (Decl.Union.Variant v : msgUnion.variants()) {
+        if (v.args().size() == 1
+            && (v.name().equals(slot.keyName()) || v.name().equals(slot.keyName() + "Msg"))) {
+          matchedVariant = v;
+          break;
+        }
+      }
+      if (matchedVariant == null) {
+        // Fallback: unique 1-arg Msg constructor whose argument type equals the child's Msg type.
+        List<Decl.Union.Variant> byType = new ArrayList<>();
+        for (Decl.Union.Variant v : msgUnion.variants()) {
+          if (v.args().size() == 1) {
+            Ty argTy = Types.deepPrune(ctx.instantiateType(v.args().get(0), msgTypeArgs));
+            if (ProtocolRegistry.tyEquals(argTy, slot.childMsgTy())) {
+              byType.add(v);
+            }
+          }
+        }
+        if (byType.size() == 1) {
+          matchedVariant = byType.get(0);
+        }
+      }
+      if (matchedVariant == null) {
+        continue;
+      }
+
+      String fieldKey = decapitalize(slot.keyName());
+      Expr compExpr = applyComponentInstance(slot.component(), path);
+      Expr modelCtor = ctx.ctorRef(slot.keyName(), pos);
+      String modelCtorMod = modelCtor instanceof Expr.Ctor c ? c.module() : null;
+      Expr msgCtor = ctx.ctorRef(matchedVariant.name(), pos);
+      String msgCtorMod = msgCtor instanceof Expr.Ctor c ? c.module() : null;
+
+      Expr slotExpr =
+          app(
+              app(
+                  app(
+                      app(
+                          app(qualVar(teaMod, "makeUnionSlot"), var("identity")),
+                          str(slot.keyName())),
+                      modelCtor),
+                  msgCtor),
+              compExpr);
+      slotFields.add(new Expr.Record.Field(fieldKey, slotExpr));
+
+      String subVar = "gen_sub";
+      String innerVar = "gen_inner";
+      Expr slotAccess = new Expr.RecordAccess(var(slotsParam), fieldKey, pos);
+      Expr runCall =
+          app(
+              new Expr.Ctor(null, "Just", pos),
+              app(
+                  app(
+                      app(app(qualVar(teaMod, "runUnionSlot"), slotAccess), var(subVar)),
+                      var(innerVar)),
+                  var(modelParam)));
+      updateBranches.add(
+          new Expr.Case.Branch(
+              new Pattern.Tuple(
+                  List.of(
+                      new Pattern.Ctor(msgCtorMod, matchedVariant.name(), List.of(new Pattern.Var(subVar))),
+                      new Pattern.Ctor(modelCtorMod, slot.keyName(), List.of(new Pattern.Var(innerVar))))),
+              runCall));
+      subsBranches.add(
+          new Expr.Case.Branch(
+              new Pattern.Ctor(modelCtorMod, slot.keyName(), List.of(new Pattern.Var(innerVar))),
+              app(app(qualVar(teaMod, "unionSlotSubs"), slotAccess), var(innerVar))));
+    }
+
+    updateBranches.add(new Expr.Case.Branch(new Pattern.Wildcard(), new Expr.Ctor(null, "Nothing", pos)));
+    subsBranches.add(new Expr.Case.Branch(new Pattern.Wildcard(), qualVar("Sub", "none")));
+
+    Expr tryRunFn =
+        lam(
+            List.of(new Pattern.Var(slotsParam), new Pattern.Var(msgParam), new Pattern.Var(modelParam)),
+            new Expr.Case(new Expr.Tuple(List.of(var(msgParam), var(modelParam)), pos), updateBranches, pos));
+    Expr subsFn =
+        lam(
+            List.of(new Pattern.Var(slotsParam), new Pattern.Var(modelParam)),
+            new Expr.Case(var(modelParam), subsBranches, pos));
 
     return app(
         app(
