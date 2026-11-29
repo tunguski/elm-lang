@@ -400,6 +400,86 @@ public final class ProtocolRegistry {
   }
 
   /**
+   * Finds the most specific matching {@code Tea.Component} instance for {@code target}, verifying
+   * recursively that any child type variable referenced via {@code Tea.Msg <var>} inside the
+   * instance's associated {@code type Msg = ...} also has a matching {@code Tea.Component}
+   * instance. Prevents parameterized containers (e.g. {@code Maybe child}, {@code Dict comparable
+   * child}) from matching non-component fields like {@code Maybe String} or {@code Dict String Int}.
+   */
+  public static Optional<InstanceMatch> findComponentInstance(
+      List<InstanceDef> candidates, Ty target) {
+    if (candidates == null || candidates.isEmpty()) {
+      return Optional.empty();
+    }
+    InstanceMatch best = null;
+    int bestVars = Integer.MAX_VALUE;
+    for (InstanceDef inst : candidates) {
+      Optional<Map<String, Ty>> m = matchTarget(inst.targetType(), target);
+      if (m.isEmpty()) {
+        continue;
+      }
+      Type assocMsg = inst.assocTypes().get("Msg");
+      if (assocMsg != null) {
+        List<String> reqVars = new ArrayList<>();
+        collectTeaMsgVars(assocMsg, reqVars);
+        boolean ok = true;
+        for (String tv : reqVars) {
+          Ty childTy = m.get().get(tv);
+          if (childTy == null || findComponentInstance(candidates, childTy).isEmpty()) {
+            ok = false;
+            break;
+          }
+        }
+        if (!ok) {
+          continue;
+        }
+      }
+      int varCount = m.get().size();
+      if (best == null || varCount < bestVars) {
+        best = new InstanceMatch(inst, m.get());
+        bestVars = varCount;
+        if (varCount == 0) {
+          break;
+        }
+      }
+    }
+    return Optional.ofNullable(best);
+  }
+
+  private static void collectTeaMsgVars(Type t, List<String> out) {
+    switch (t) {
+      case Type.Con c -> {
+        if ((c.module() == null || c.module().equals("Tea"))
+            && c.name().equals("Msg")
+            && c.args().size() == 1
+            && c.args().get(0) instanceof Type.Var v) {
+          out.add(v.name());
+        } else {
+          for (Type arg : c.args()) {
+            collectTeaMsgVars(arg, out);
+          }
+        }
+      }
+      case Type.Tuple tup -> {
+        for (Type item : tup.items()) {
+          collectTeaMsgVars(item, out);
+        }
+      }
+      case Type.Arrow arr -> {
+        collectTeaMsgVars(arr.from(), out);
+        collectTeaMsgVars(arr.to(), out);
+      }
+      case Type.Record rec -> {
+        for (Type.Record.Field f : rec.fields()) {
+          collectTeaMsgVars(f.type(), out);
+        }
+      }
+      case Type.Var ignored -> {}
+      case Type.Unit ignored -> {}
+    }
+  }
+
+  /**
    * Qualifies an expression from a protocol's defining module so that when it is spliced into
    * another module during elaboration, unqualified local references resolve to the protocol module.
    */

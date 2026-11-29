@@ -522,7 +522,7 @@ public final class Deriver {
     for (var fieldEntry : rec.fields().entrySet()) {
       String fieldName = fieldEntry.getKey();
       Ty fieldTy = fieldEntry.getValue();
-      Optional<InstanceMatch> compMatch = ProtocolRegistry.findInstance(compInstances, fieldTy);
+      Optional<InstanceMatch> compMatch = ProtocolRegistry.findComponentInstance(compInstances, fieldTy);
       if (compMatch.isEmpty()) {
         continue;
       }
@@ -612,7 +612,7 @@ public final class Deriver {
     List<InstanceDef> allComps = ctx.instancesOf(inst.canonicalProtocol());
     for (String tv : tvars) {
       Ty argTy = match.typeVarBindings().get(tv);
-      Optional<InstanceMatch> sub = ProtocolRegistry.findInstance(allComps, argTy);
+      Optional<InstanceMatch> sub = ProtocolRegistry.findComponentInstance(allComps, argTy);
       if (sub.isPresent()) {
         ref = app(ref, applyComponentInstance(sub.get(), appendPath(path, tv)));
       }

@@ -477,7 +477,7 @@ public final class Infer {
     // that depends on a failed one stays permissive (its dependency unifies with anything), which
     // avoids spurious cascade errors.
     List<ElmTypeError> errors = new ArrayList<>();
-    for (List<String> group : sccOrder(values)) {
+    for (List<String> group : sccOrder(values, syntheticInstanceValues.keySet())) {
       int outer = level;
       level++;
       Map<String, Ty> placeholders = new LinkedHashMap<>();
@@ -543,11 +543,12 @@ public final class Infer {
    * listed after every group it depends on. References are over-approximated (shadowing may add a
    * spurious edge), which stays sound — it only ever groups too coarsely.
    */
-  private static List<List<String>> sccOrder(Map<String, Decl.Value> values) {
+  private static List<List<String>> sccOrder(
+      Map<String, Decl.Value> values, java.util.Set<String> syntheticInstNames) {
     Map<String, java.util.Set<String>> deps = new LinkedHashMap<>();
     for (var e : values.entrySet()) {
       java.util.Set<String> refs = new java.util.HashSet<>();
-      collectRefs(e.getValue().body(), values.keySet(), refs);
+      collectRefs(e.getValue().body(), values.keySet(), syntheticInstNames, refs);
       refs.remove(e.getKey());
       deps.put(e.getKey(), refs);
     }
@@ -601,62 +602,71 @@ public final class Infer {
     }
   }
 
-  /** Over-approximates the top-level value names referenced (qualified or not) within {@code e}. */
-  private static void collectRefs(Expr e, java.util.Set<String> names, java.util.Set<String> out) {
+  /** Over-approximates the top-level value names referenced within {@code e}. */
+  private static void collectRefs(
+      Expr e,
+      java.util.Set<String> names,
+      java.util.Set<String> syntheticInstNames,
+      java.util.Set<String> out) {
     switch (e) {
       case Expr.Var v -> {
-        if (names.contains(v.name())) {
+        if (v.module() == null && names.contains(v.name())) {
           out.add(v.name());
         }
       }
       case Expr.App a -> {
-        collectRefs(a.fn(), names, out);
-        collectRefs(a.arg(), names, out);
+        collectRefs(a.fn(), names, syntheticInstNames, out);
+        collectRefs(a.arg(), names, syntheticInstNames, out);
       }
       case Expr.BinOp b -> {
         if (names.contains(b.op())) {
           out.add(b.op()); // a custom infix operator is a reference to its defining function
         }
-        collectRefs(b.left(), names, out);
-        collectRefs(b.right(), names, out);
+        collectRefs(b.left(), names, syntheticInstNames, out);
+        collectRefs(b.right(), names, syntheticInstNames, out);
       }
       case Expr.OpFunc o -> {
         if (names.contains(o.op())) {
           out.add(o.op()); // (op) used as a value references its defining function
         }
       }
-      case Expr.Negate n -> collectRefs(n.operand(), names, out);
+      case Expr.Negate n -> collectRefs(n.operand(), names, syntheticInstNames, out);
       case Expr.If i -> {
-        collectRefs(i.cond(), names, out);
-        collectRefs(i.thenBranch(), names, out);
-        collectRefs(i.elseBranch(), names, out);
+        collectRefs(i.cond(), names, syntheticInstNames, out);
+        collectRefs(i.thenBranch(), names, syntheticInstNames, out);
+        collectRefs(i.elseBranch(), names, syntheticInstNames, out);
       }
-      case Expr.Lambda l -> collectRefs(l.body(), names, out);
+      case Expr.Lambda l -> collectRefs(l.body(), names, syntheticInstNames, out);
       case Expr.Let let -> {
         for (Decl d : let.defs()) {
           if (d instanceof Decl.Value dv) {
-            collectRefs(dv.body(), names, out);
+            collectRefs(dv.body(), names, syntheticInstNames, out);
           } else if (d instanceof Decl.Destructure dd) {
-            collectRefs(dd.body(), names, out);
+            collectRefs(dd.body(), names, syntheticInstNames, out);
           }
         }
-        collectRefs(let.body(), names, out);
+        collectRefs(let.body(), names, syntheticInstNames, out);
       }
       case Expr.Case c -> {
-        collectRefs(c.scrutinee(), names, out);
-        c.branches().forEach(br -> collectRefs(br.body(), names, out));
+        collectRefs(c.scrutinee(), names, syntheticInstNames, out);
+        c.branches().forEach(br -> collectRefs(br.body(), names, syntheticInstNames, out));
       }
-      case Expr.ListLit l -> l.items().forEach(i -> collectRefs(i, names, out));
-      case Expr.Tuple t -> t.items().forEach(i -> collectRefs(i, names, out));
-      case Expr.Record r -> r.fields().forEach(f -> collectRefs(f.value(), names, out));
+      case Expr.ListLit l -> l.items().forEach(i -> collectRefs(i, names, syntheticInstNames, out));
+      case Expr.Tuple t -> t.items().forEach(i -> collectRefs(i, names, syntheticInstNames, out));
+      case Expr.Record r -> r.fields().forEach(f -> collectRefs(f.value(), names, syntheticInstNames, out));
       case Expr.RecordUpdate u -> {
         if (names.contains(u.base())) {
           out.add(u.base());
         }
-        u.fields().forEach(f -> collectRefs(f.value(), names, out));
+        u.fields().forEach(f -> collectRefs(f.value(), names, syntheticInstNames, out));
       }
-      case Expr.RecordAccess a -> collectRefs(a.target(), names, out);
-      case Expr.Derive d -> d.usingExprs().forEach(x -> collectRefs(x, names, out));
+      case Expr.RecordAccess a -> collectRefs(a.target(), names, syntheticInstNames, out);
+      case Expr.Derive d -> {
+        // A `derive` expression may resolve to any local `instance` synthesized in this module, so
+        // order all local synthetic instance values before the deriving definition.
+        out.addAll(syntheticInstNames);
+        d.usingExprs().forEach(x -> collectRefs(x, names, syntheticInstNames, out));
+      }
       default -> {}
     }
   }
@@ -1800,7 +1810,7 @@ public final class Infer {
   private Ty resolveTeaMsgType(Ty modelTy0) {
     Ty modelTy = Types.deepPrune(modelTy0);
     List<InstanceDef> compInsts = instances.getOrDefault("Tea.Component", List.of());
-    Optional<InstanceMatch> match = ProtocolRegistry.findInstance(compInsts, modelTy);
+    Optional<InstanceMatch> match = ProtocolRegistry.findComponentInstance(compInsts, modelTy);
     if (match.isEmpty()) {
       return null;
     }
@@ -1833,7 +1843,7 @@ public final class Infer {
       for (var entry : rec.fields().entrySet()) {
         String fname = entry.getKey();
         Ty fty = Types.deepPrune(entry.getValue());
-        Optional<InstanceMatch> match = ProtocolRegistry.findInstance(compInsts, fty);
+        Optional<InstanceMatch> match = ProtocolRegistry.findComponentInstance(compInsts, fty);
         if (match.isEmpty()) {
           continue; // sparse matching: skip plain parent fields like `title : String`
         }
@@ -1865,7 +1875,7 @@ public final class Infer {
           continue;
         }
         Ty payloadTy = Types.deepPrune(astToTy(v.args().get(0), new HashMap<>(typeArgs)));
-        Optional<InstanceMatch> match = ProtocolRegistry.findInstance(compInsts, payloadTy);
+        Optional<InstanceMatch> match = ProtocolRegistry.findComponentInstance(compInsts, payloadTy);
         if (match.isEmpty()) {
           continue;
         }

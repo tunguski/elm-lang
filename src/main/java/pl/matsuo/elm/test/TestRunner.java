@@ -42,19 +42,31 @@ public final class TestRunner {
    * whether to report which top-level functions of the test files the suite exercised, and the
    * report format ({@code "console"} / {@code "tap"} / {@code "junit"} / {@code "json"}). */
   public record Options(
-      int fuzzRuns, long seed, String filter, boolean coverage, String report, long timeoutMs) {
-    public static final Options DEFAULTS = new Options(100, 0x5eedL, null, false, "console", 0);
+      int fuzzRuns,
+      long seed,
+      String filter,
+      boolean coverage,
+      String report,
+      long timeoutMs,
+      pl.matsuo.elm.config.Extensions extensions) {
+    public static final Options DEFAULTS =
+        new Options(100, 0x5eedL, null, false, "console", 0, pl.matsuo.elm.config.Extensions.STANDARD);
+
+    public Options(
+        int fuzzRuns, long seed, String filter, boolean coverage, String report, long timeoutMs) {
+      this(fuzzRuns, seed, filter, coverage, report, timeoutMs, pl.matsuo.elm.config.Extensions.STANDARD);
+    }
 
     public Options(int fuzzRuns, long seed, String filter) {
-      this(fuzzRuns, seed, filter, false, "console", 0);
+      this(fuzzRuns, seed, filter, false, "console", 0, pl.matsuo.elm.config.Extensions.STANDARD);
     }
 
     public Options(int fuzzRuns, long seed, String filter, boolean coverage) {
-      this(fuzzRuns, seed, filter, coverage, "console", 0);
+      this(fuzzRuns, seed, filter, coverage, "console", 0, pl.matsuo.elm.config.Extensions.STANDARD);
     }
 
     public Options(int fuzzRuns, long seed, String filter, boolean coverage, String report) {
-      this(fuzzRuns, seed, filter, coverage, report, 0);
+      this(fuzzRuns, seed, filter, coverage, report, 0, pl.matsuo.elm.config.Extensions.STANDARD);
     }
   }
 
@@ -94,21 +106,23 @@ public final class TestRunner {
     all.add(TEST_LIB);
     all.add(EXPECT_LIB);
     all.add(FUZZ_LIB);
+    pl.matsuo.elm.config.Extensions ext =
+        opts.extensions() == null ? pl.matsuo.elm.config.Extensions.STANDARD : opts.extensions();
     Project project;
     if (opts.coverage()) {
       // Track only the user test files' modules (not the bundled Test/Expect/Fuzz libraries).
       java.util.Set<String> userModules = new java.util.HashSet<>();
       for (String src : userSources) {
-        userModules.add(Parser.parseModule(src).name());
+        userModules.add(Parser.parseModule(src, ext).name());
       }
-      project = Project.loadWithCoverage(all, userModules);
+      project = Project.loadWithCoverage(all, userModules, ext);
     } else {
-      project = Project.load(all.toArray(new String[0]));
+      project = Project.load(ext, all.toArray(new String[0]));
     }
 
     List<ElmData> suites = new ArrayList<>();
     for (String src : userSources) {
-      Module m = Parser.parseModule(src);
+      Module m = Parser.parseModule(src, ext);
       for (Decl d : m.decls()) {
         if (d instanceof Decl.Value v && v.params().isEmpty()) {
           Object val;

@@ -25,6 +25,7 @@ module Tea exposing
     , subscriptions
     , explicitSubscriptions
     , view
+    , viewUnion
     , explicitView
     , initSlot
     , dispatchSlot
@@ -421,6 +422,20 @@ view (Router (RouterBuilder r)) slotField childView model =
             slotField.get r.slots
     in
     Html.map (\cm -> slot.toParent (slot.wrap cm)) (childView (slot.get model))
+
+
+{-| Map a child view rendered for a matched union-model variant into `Html parentMsg`. -}
+viewUnion :
+    Router parent parentMsg routeMsg slots
+    -> Field slots (UnionSlot parent parentMsg child childMsg routeMsg)
+    -> Html childMsg
+    -> Html parentMsg
+viewUnion (Router (RouterBuilder r)) slotField html =
+    let
+        slot =
+            slotField.get r.slots
+    in
+    Html.map (\cm -> slot.toParent (slot.wrap cm)) html
 
 
 explicitView :

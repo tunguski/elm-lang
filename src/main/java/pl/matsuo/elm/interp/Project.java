@@ -127,7 +127,14 @@ public final class Project {
 
   /** Loads with coverage tracking of the top-level functions in {@code trackedModules}. */
   public static Project loadWithCoverage(List<String> sources, java.util.Set<String> trackedModules) {
-    return new Project(sources, trackedModules);
+    return new Project(sources, trackedModules, pl.matsuo.elm.config.Extensions.STANDARD);
+  }
+
+  public static Project loadWithCoverage(
+      List<String> sources,
+      java.util.Set<String> trackedModules,
+      pl.matsuo.elm.config.Extensions extensions) {
+    return new Project(sources, trackedModules, extensions);
   }
 
   /** A one-line-per-function coverage report ("✓"/"✗") over the tracked modules, with a summary. */

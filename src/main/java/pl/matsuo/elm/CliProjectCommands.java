@@ -62,13 +62,17 @@ final class Serve implements Callable<Integer> {
                 + " a `handle : Request -> Db Response` then runs queries against it.")
     String db;
 
+    @Option(names = "--ext", description = "Comma-separated language extensions (e.g. generics).")
+    String ext;
+
     @Override
     public Integer call() throws IOException, InterruptedException {
+      pl.matsuo.elm.config.Extensions extensions = Main.resolveExtensions(ext, null);
       String userSource = Main.readElmSource(file);
       String lib = pl.matsuo.elm.util.Resources.read("/elm/lib/Server.elm");
       String dbLib = pl.matsuo.elm.util.Resources.read("/elm/lib/Db.elm");
       String backendLib = pl.matsuo.elm.util.Resources.read("/elm/lib/Backend.elm");
-      var project = pl.matsuo.elm.interp.Project.load(userSource, lib, dbLib, backendLib);
+      var project = pl.matsuo.elm.interp.Project.load(extensions, userSource, lib, dbLib, backendLib);
       // A stateful app exposes `main : Server.Program model`; a stateless one exposes `handle`.
       Object main = null;
       try {
@@ -185,6 +189,9 @@ final class TestCmd implements Callable<Integer> {
         description = "Per-test wall-clock limit in milliseconds; a test exceeding it fails (0 = no limit).")
     long timeout;
 
+    @Option(names = "--ext", description = "Comma-separated language extensions (e.g. generics).")
+    String ext;
+
     @Override
     public Integer call() throws IOException, InterruptedException {
       if (watch) {
@@ -196,6 +203,13 @@ final class TestCmd implements Callable<Integer> {
 
     private int runOnce(boolean returnCode) {
       try {
+        Path detectedElmJson = (project != null) ? project : findElmJson();
+        pl.matsuo.elm.config.Extensions extensions =
+            Main.resolveExtensions(
+                ext,
+                (detectedElmJson != null && !detectedElmJson.toString().isEmpty())
+                    ? detectedElmJson
+                    : findElmJson());
         List<String> sources = new ArrayList<>();
         for (Path p : files) {
           sources.add(Main.readElmSource(p));
@@ -204,9 +218,9 @@ final class TestCmd implements Callable<Integer> {
         var result =
             pl.matsuo.elm.test.TestRunner.run(
                 sources,
-                projectSources(sources),
+                projectSources(sources, extensions),
                 new pl.matsuo.elm.test.TestRunner.Options(
-                    fuzz, seed, filter, trackCoverage, report, timeout));
+                    fuzz, seed, filter, trackCoverage, report, timeout, extensions));
         System.out.print(result.report());
         if (coverageHtml != null && result.coverageHtml() != null) {
           Files.writeString(coverageHtml, result.coverageHtml(), java.nio.charset.StandardCharsets.UTF_8);
@@ -226,7 +240,8 @@ final class TestCmd implements Callable<Integer> {
      * The project is given by {@code --project} or auto-detected by searching upward from the test
      * files for an {@code elm.json}; modules a test file itself defines are excluded (no duplicates).
      */
-    private List<String> projectSources(List<String> testSources) {
+    private List<String> projectSources(
+        List<String> testSources, pl.matsuo.elm.config.Extensions extensions) {
       Path elmJson = (project != null) ? project : findElmJson();
       if (elmJson == null || elmJson.toString().isEmpty()) {
         return List.of();
@@ -234,11 +249,12 @@ final class TestCmd implements Callable<Integer> {
       try {
         java.util.Set<String> testModules = new java.util.HashSet<>();
         for (String src : testSources) {
-          testModules.add(pl.matsuo.elm.parser.Parser.parseModule(src).name());
+          testModules.add(pl.matsuo.elm.parser.Parser.parseModule(src, extensions).name());
         }
         List<String> srcs =
             new ArrayList<>(pl.matsuo.elm.project.ProjectLoader.loadSources(elmJson));
-        srcs.removeIf(s -> testModules.contains(pl.matsuo.elm.parser.Parser.parseModule(s).name()));
+        srcs.removeIf(
+            s -> testModules.contains(pl.matsuo.elm.parser.Parser.parseModule(s, extensions).name()));
         return srcs;
       } catch (RuntimeException e) {
         System.err.println("Warning: could not load project sources (" + e.getMessage() + ")");

@@ -418,4 +418,107 @@ class TeaCompositionTest {
     assertEquals(1L, p.value("DynamicApp", "modalCount"));
     assertEquals(9L, p.value("DynamicApp", "updatedDoc"));
   }
+
+  @Test
+  void nonComponentMaybeAndDictFieldsAreSkippedAndLocalInstancesOrderBeforeDerive() {
+    String helperSrc =
+        """
+        module Helper exposing (Doc, HelperMsg(..), config)
+
+        type alias Doc =
+            { n : Int }
+
+        type HelperMsg
+            = Bump
+
+        config : { updateDoc : HelperMsg -> Doc -> Doc }
+        config =
+            { updateDoc = \\Bump d -> { d | n = d.n + 1 } }
+        """;
+
+    String appSrc =
+        """
+        module MixedApp exposing (..)
+
+        import Dict exposing (Dict)
+        import Helper
+        import Html exposing (Html)
+        import Panel
+        import Tea
+
+        -- Local instance references qualified `Helper.config` while this module ALSO defines `config`
+        -- referencing `docRouter` — exercises SCC ordering of local instances before `derive`.
+        instance Tea.Component Helper.Doc where
+            type Msg = Helper.HelperMsg
+            update = Tea.pure Helper.config.updateDoc
+            subscriptions = Tea.noSubs
+
+        type alias Model =
+            { selected : Maybe String
+            , events : Dict String (List Int)
+            , panel : Panel.Model
+            }
+
+        type Msg
+            = Child (Tea.MsgOf Model)
+
+        router : Tea.RouterOf Model Msg
+        router =
+            derive Tea.Router Model |> Tea.mount Child
+
+        type UnionDoc
+            = OnlyDoc Helper.Doc
+
+        type UnionMsg
+            = UChild (Tea.MsgOf UnionDoc)
+
+        docRouter : Tea.RouterOf UnionDoc UnionMsg
+        docRouter =
+            derive Tea.Router UnionDoc |> Tea.mount UChild
+
+        config : { updateDoc : UnionMsg -> UnionDoc -> UnionDoc }
+        config =
+            { updateDoc = \\(UChild sub) d -> Tuple.first (Tea.update docRouter sub d) }
+
+        viewUnionCheck : UnionDoc -> Html UnionMsg
+        viewUnionCheck d =
+            case d of
+                OnlyDoc _ ->
+                    Tea.viewUnion docRouter #onlyDoc (Html.text "ok")
+
+        updatedPanel : Int
+        updatedPanel =
+            case router of
+                Tea.Router (Tea.RouterBuilder b) ->
+                    let
+                        m0 =
+                            { selected = Just "a", events = Dict.empty, panel = Panel.init "P" }
+
+                        ( m1, _ ) =
+                            Tea.update router (b.slots.panel.wrap Panel.Inc) m0
+                    in
+                    m1.panel.count
+
+        updatedUnion : Int
+        updatedUnion =
+            case docRouter of
+                Tea.Router (Tea.RouterBuilder b) ->
+                    case config.updateDoc (UChild (b.slots.onlyDoc.wrap Helper.Bump)) (OnlyDoc { n = 41 }) of
+                        OnlyDoc d ->
+                            d.n
+        """;
+
+    TypeChecker.checkProject(Extensions.GENERICS, PANEL_SRC, helperSrc, appSrc);
+    // Also verify duplicate entry module (as passed by `elm make --project ... App.elm`) elaborates cleanly.
+    var elaborated =
+        pl.matsuo.elm.generics.GenericElaborator.elaborateSources(
+            java.util.List.of(PANEL_SRC, helperSrc, appSrc, appSrc), Extensions.GENERICS);
+    assertEquals(
+        1,
+        elaborated.stream().filter(m -> m.name().equals("MixedApp")).count(),
+        "duplicate module should be deduplicated");
+    Project p = Project.load(Extensions.GENERICS, PANEL_SRC, helperSrc, appSrc);
+    assertEquals(1L, p.value("MixedApp", "updatedPanel"));
+    assertEquals(42L, p.value("MixedApp", "updatedUnion"));
+  }
 }

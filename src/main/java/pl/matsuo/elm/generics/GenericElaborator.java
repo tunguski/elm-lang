@@ -70,14 +70,22 @@ public final class GenericElaborator {
     if (!extensions.generics()) {
       return modules;
     }
-    Infer infer = new Infer(extensions);
-    if (modules.size() == 1) {
-      infer.inferModule(modules.get(0), Signatures.globals());
-    } else {
-      infer.inferProject(modules, Signatures.globals());
-    }
-    List<Module> out = new ArrayList<>(modules.size());
+    // Deduplicate by module name (keeping the last occurrence — e.g. the CLI entry file when
+    // `--project` also discovered it in source-directories) so every module elaborated was inferred.
+    Map<String, Module> dedup = new java.util.LinkedHashMap<>();
     for (Module m : modules) {
+      dedup.remove(m.name());
+      dedup.put(m.name(), m);
+    }
+    List<Module> unique = new ArrayList<>(dedup.values());
+    Infer infer = new Infer(extensions);
+    if (unique.size() == 1) {
+      infer.inferModule(unique.get(0), Signatures.globals());
+    } else {
+      infer.inferProject(unique, Signatures.globals());
+    }
+    List<Module> out = new ArrayList<>(unique.size());
+    for (Module m : unique) {
       out.add(elaborateModule(m, infer));
     }
     return out;
