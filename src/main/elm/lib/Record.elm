@@ -9,9 +9,6 @@ module Record exposing
     , fromDict
     , foldl
     , leaf
-    , recordStart
-    , recordField
-    , recordFinish
     )
 
 {-| Generic homogeneous record reflection (requires `--ext=generics`).

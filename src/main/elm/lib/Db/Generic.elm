@@ -2,14 +2,6 @@ module Db.Generic exposing
     ( RowDecoder
     , toRowDecoder
     , custom
-    , int
-    , float
-    , string
-    , bool
-    , maybe
-    , recordStart
-    , recordField
-    , recordFinish
     )
 
 {-| Generic positional SQL `Db.RowDecoder` derivation for records (requires `--ext=generics`).

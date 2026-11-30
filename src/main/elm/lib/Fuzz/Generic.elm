@@ -2,28 +2,6 @@ module Fuzz.Generic exposing
     ( Fuzzer
     , toFuzzer
     , custom
-    , int
-    , float
-    , string
-    , bool
-    , char
-    , unit
-    , maybe
-    , list
-    , array
-    , tuple2
-    , tuple3
-    , recordStart
-    , recordField
-    , recordFinish
-    , unionStart
-    , variant0
-    , variant1
-    , variant2
-    , variant3
-    , variant4
-    , variant5
-    , unionFinish
     )
 
 {-| Generic `Fuzz.Fuzzer` derivation for records and custom types (requires `--ext=generics`).

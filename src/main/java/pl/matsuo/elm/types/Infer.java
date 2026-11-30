@@ -401,6 +401,13 @@ public final class Infer {
     if (extensions.generics()) {
       for (Decl d : module.decls()) {
         if (d instanceof Decl.Protocol pr) {
+          if (!pl.matsuo.elm.interp.BundledLibs.isGenericStdlib(currentModule)) {
+            throw new ElmTypeError(
+                "`protocol` declarations are internal to the standard library. Use `derive` with"
+                    + " a built-in library (such as `Json.Codec`, `Enum`, `Default`, `Merge`,"
+                    + " `Record`, `Walk`, `Tea`) instead.",
+                pr.pos());
+          }
           Map<String, Expr> canonicalHooks = new LinkedHashMap<>();
           pr.hooks()
               .forEach(
@@ -1527,6 +1534,17 @@ public final class Infer {
                     + "."
                     + inst.protocolName()
                 : (currentModule != null ? currentModule + "." : "") + inst.protocolName());
+
+    if (!pl.matsuo.elm.interp.BundledLibs.isGenericStdlib(currentModule)
+        && !"Tea.Component".equals(canonicalProto)) {
+      throw new ElmTypeError(
+          "Custom `instance` declarations are only allowed for `Tea.Component`. To customize `"
+              + canonicalProto
+              + "` for a specific type, pass it locally with `derive "
+              + canonicalProto
+              + " MyType using [ ... ]`.",
+          inst.pos());
+    }
 
     Type expandedTarget = expandAliasesInType(inst.targetType(), new java.util.HashSet<>());
     Map<String, Type> expandedAssoc = new LinkedHashMap<>();

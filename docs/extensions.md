@@ -1,388 +1,265 @@
-# Divergences & Language Extensions
+# Elm Language Extensions (`generics`)
 
-This implementation supports stock **Elm 0.19.1** by default, plus two layers of deliberate
-divergences:
+By default, this compiler is **100% standard Elm 0.19.1**. None of the features below are active unless you explicitly opt in.
 
-1. **Opt-in extensions (behind `--ext=generics` or `"extensions": ["generics"]` in `elm.json`)** —
-   first-class typed field lenses (`#field`), type-level record field maps (`Fields f r`), an open
-   `protocol` / `instance` / `derive` system, generic JSON codecs with statically typed builders,
-   runtime setter maps, and generic TEA composition (`Tea.Component`, `Tea.MsgOf`, `Tea.Router`,
-   `Tea.ExplicitRouter`, `Tea.ComponentWithOut`).
-2. **Small always-on supersets** — ergonomic relaxations of stock Elm 0.19.1 that remain backwards
-   compatible with existing Elm code.
+This extension is designed to stay close to Elm's spirit of simplicity: **no user-defined typeclasses, no global magic, no category-theory jargon**. You only learn **three small concepts**:
 
-All opt-in extensions elaborate to **100% standard Elm AST** in a single post-inference pass
-([`GenericElaborator`](../src/main/java/pl/matsuo/elm/generics/GenericElaborator.java)), so every
-backend (**Truffle JIT, Bytecode VM, JavaScript, TypeScript, and WebAssembly**) supports them
-uniformly with zero runtime reflection or unsafe casts.
+1. **`#field`** — a typed reference to a record field (so you can read, update, rename, or configure fields safely).
+2. **`derive`** — asks the compiler to write routine boilerplate for a type (JSON codecs, enums, defaults, record merging, tree walking, DB row decoders, forms, fuzzers).
+3. **`Tea.Router`** — routes child component messages, updates, subscriptions, and views in The Elm Architecture without hand-written `case` boilerplate.
+
+Everything compiles down to ordinary Elm before code generation (JS, WASM, JVM/Truffle).
 
 ---
 
-## 1. Enabling Opt-In Extensions (`--ext=generics`)
+## 1. Enabling the Extension
 
-Extensions are **off by default** (`Extensions.STANDARD`). When disabled, identifiers such as
-`protocol`, `instance`, and `derive` remain ordinary Elm variable names, and using `#field` or a
-`protocol`/`instance` declaration produces a clear error pointing to the flag.
-
-### CLI
-
-Pass `--ext=generics` (or `--ext=all`) to any frontend command:
-
-```sh
-elm check  Main.elm --ext=generics
-elm run    Main.elm --ext=generics
-elm make   Main.elm --ext=generics -o app.html
-elm js     Main.elm --ext=generics
-elm ts     Main.elm --ext=generics -o web --framework react
-elm wasm   Main.elm --ext=generics -o app.wasm
-elm format Main.elm --ext=generics --write
-elm expand Main.elm --ext=generics              # inspect elaborated plain Elm
-```
-
-### Project configuration (`elm.json`)
-
-Add an `"extensions"` array to an application's `elm.json`:
+Add `"extensions": ["generics"]` to your `elm.json`:
 
 ```json
 {
     "type": "application",
     "elm-version": "0.19.1",
     "extensions": ["generics"],
-    "source-directories": ["src"],
-    "dependencies": { "direct": {}, "indirect": {} },
-    "test-dependencies": { "direct": {}, "indirect": {} }
+    ...
 }
 ```
 
-Commands invoked with `--project` pick up `"extensions"` automatically and union it with any CLI
-`--ext` flag.
+Or pass `--ext=generics` on the command line:
 
-### Inspecting generated Elm (`elm expand`)
-
-Because elaboration happens in memory (avoiding stale generated files on disk and keeping `check`,
-`run`, `test`, and `make` always in sync), you can inspect or export the exact elaborated standard
-Elm code at any time with:
-
-```sh
-elm expand src/Main.elm src/Panel.elm --ext=generics
+```bash
+elm check --ext=generics src/Main.elm
+elm make  --ext=generics src/Main.elm --output=app.js
+elm test  --ext=generics test/MainTest.elm
 ```
 
-The output is formatted via [`Formatter`](../src/main/java/pl/matsuo/elm/fmt/Formatter.java) and is
-valid stock Elm 0.19.1 (parsable without `--ext=generics`).
+When the flag is off, `#field`, `derive`, and `instance` are not enabled, and existing Elm code that uses `derive` or `instance` as ordinary variable names keeps working unchanged.
 
 ---
 
-## 2. Pipeline Overview
+## 2. Field References (`#field`) & Variant Accessors (`Field`)
 
-```
-Elm source (+ Extensions)
-  │  Lexer + Parser          (#field, protocol, instance, derive ... using [...])
-  ├─ Extended AST
-  │  types/Infer             • Expands Fields f r, Tea.Msg, Tea.MsgOf, Tea.SlotsOf
-  │                          • Types #field and scopes protocol/instance per module
-  │                          • Synthesizes & type-checks derive via Deriver
-  │  generics/GenericElaborator
-  │                          • Lowers #field, derive, instance, protocol, synthesized unions
-  ├─ 100% Standard Elm AST   (inspectable via `elm expand`)
-  └─ All backends unchanged  (Truffle JIT, Bytecode VM, JS, TypeScript, WASM)
-```
-
----
-
-## 3. Core Language Primitives (`--ext=generics`)
-
-Rather than hardcoding JSON or TEA into the compiler, four orthogonal primitives power every
-generic feature.
-
-### 3.1 Named Field Lenses (`#field`)
-
-Dual to Elm's row-polymorphic getter `.field : { r | field : a } -> a`, `#field` constructs a
-row-polymorphic named lens carrying the field's name, getter, and setter:
+Writing `#age` gives you a typed `Field` value that knows the field's name, how to read it, and how to update it:
 
 ```elm
--- Bundled in `Field` (src/main/elm/lib/Field.elm):
-type alias Field record value =
-    { name : String
-    , get : record -> value
-    , set : value -> record -> record
+import Field exposing (Field)
+
+-- #age has type: Field { r | age : a } a
+-- It expands to: { name = "age", get = .age, set = \v r -> { r | age = v } }
+
+increment : Field r Int -> r -> r
+increment field record =
+    Field.modify field (\n -> n + 1) record
+
+olderUser =
+    increment #age user
+```
+
+Because `#age` is checked by Elm's normal type checker, misspelling a field name or passing a `String` field to an `Int` function is a compile-time error.
+
+### Useful helpers in `Field`
+
+- `Field.modify #age (\n -> n + 1) user` — update a field with a function.
+- `Field.compose #address #city` — reach into nested records.
+- `derive Field.Table User` — build a record containing a `Field` for every field of `User` (useful for generic UI editors or tables).
+- `Field.Variant` — a small helper (`{ preview, review }`) for updating data inside one branch of a custom type, composable with `#field` via `Field.variantField`:
+
+```elm
+equipVariant : Field.Variant ItemKind EquipStats
+equipVariant =
+    { preview = \k -> case k of
+        Equipment stats -> Just stats
+        _ -> Nothing
+    , review = Equipment
     }
 
--- `#age` has inferred type:
-#age : Field { r | age : a } a
+equipDamage =
+    Field.variantField equipVariant #damage
+
+boosted =
+    equipDamage.modify (\d -> d + 2) itemKind
 ```
-
-`#age` elaborates directly to `{ name = "age", get = \gen_r -> gen_r.age, set = \gen_v gen_r -> { gen_r | age = gen_v } }`.
-The [`Field`](../src/main/elm/lib/Field.elm) module adds `compose`, `modify`, `mapGet`, and `mapSet`.
-
-### 3.2 Type-Level Record Field Map (`Fields f r`)
-
-When `r` resolves to a closed record `{ k1 : T1, k2 : T2, ... }`, `Fields f r` expands during type
-inference to `{ k1 : f r T1, k2 : f r T2, ... }`. This keeps user-facing annotations to a single
-type parameter (such as `Json.Codec.CodecOf User` or `Fields Field User`) while preserving exact
-per-field types for row-polymorphic `#field` updates.
-
-### 3.3 Open Protocols & Instances (`protocol` / `instance`)
-
-A `protocol` declares a type-generic feature in pure Elm, specifying:
-- optional **associated types** (`type Msg`) and **member signatures**, and/or
-- optional **structural derivation hooks** for records, builder-records, custom types
-  (`variant0`..`variant8`), and recursion (`lazy`).
-
-Omitting a hook **statically forbids** deriving that shape — which is how features restricted to a
-subset of types (such as nullary enums or flat records) are expressed without compiler changes.
-
-```elm
--- Direct structural protocol:
-protocol Show a where
-    recordStart  = recordStart_
-    recordField  = recordField_
-    recordFinish = recordFinish_
-
-instance Show Int    = String.fromInt
-instance Show String = \s -> "'" ++ s ++ "'"
-
--- Member + associated-type protocol:
-protocol Component model where
-    type Msg
-    update        : Msg -> model -> ( model, Cmd Msg )
-    subscriptions : model -> Sub Msg
-```
-
-`protocol` and `instance` are contextual top-level declarations (scoped by module imports; local
-instances take precedence over imported ones).
-
-### 3.4 Type-Directed Synthesis (`derive Protocol Type [using [...]]`)
-
-Synthesizes an instance of `Protocol` for `Type` at compile time:
-
-```elm
-derive Json.Codec.CodecOf User
-derive Json.Codec.Codec (Page a) using [ itemCodec ]
-derive Tea.Router Model
-```
-
-Resolution order for each (sub-)type `T`:
-1. **`using [...]` override** — matched by inferred type `Protocol T` (supports local overrides and
-   polymorphic functions over type variables like `Page a`).
-2. **Active recursion guard** — emits `Protocol.lazy (\() -> ...)` for recursive types, or a
-   compile-time error if the protocol has no `lazy` hook.
-3. **In-scope `instance`** — local module, direct imports, or canonical default instances in the
-   protocol's defining module (concrete matches beat parameterized matches like `List a`).
-4. **Structural derivation** — closed records (direct or builder-capable) or custom types (unions).
-5. **Compile-time error** — reports the exact field/variant path and suggests adding an `instance`
-   or `using [...]` override.
 
 ---
 
-## 4. Bundled Generic Libraries
+## 3. JSON Codecs & Builders (`Json.Codec` + `Json.Builder`)
 
-All bundled generic modules live under `src/main/elm/lib/` in pure Elm and are auto-resolved by
-[`BundledLibs`](../src/main/java/pl/matsuo/elm/interp/BundledLibs.java) whenever `--ext=generics`
-is active.
-
-### 4.1 Statically Typed Field & Setter Maps (`Field.Table`, `Json.SetterMap`)
-
-Two complementary representations for a record `User = { id : Int, name : String, active : Bool }`:
-
-- **Compile-time heterogeneous field table (`Fields Field User`)** — statically checked per field:
-  ```elm
-  import Field exposing (Field)
-
-  userFields : Fields Field User
-  userFields =
-      derive Field.Table User
-
-  renamed =
-      userFields.name.set "Grace" user   -- passing an Int is a compile error
-  ```
-- **Runtime `Dict String` setter map (`Json.SetterMap`)** — applies dynamic JSON keys safely:
-  ```elm
-  import Json.SetterMap as SM
-
-  userSetters : SM.SetterMap User
-  userSetters =
-      derive SM.SetterMap User
-
-  -- Apply one key or a whole JSON object patch:
-  patched = SM.applyField "id" (E.int 99) userSetters user
-  merged  = SM.applyObject jsonObj userSetters user
-  ```
-  Supports `toDict`, `keys`, `applyField`, `applyObject`, `withField`, `rename`, and `remove`.
-
-### 4.2 Generic JSON Codecs & Customizable Builders (`Json.Codec`, `Json.Builder`)
-
-Default bidirectional serialization and deserialization for primitives, `List`, `Maybe`, `Result`,
-`Dict`, `Set`, `Array`, tuples, records, nested types, recursive types, and custom types:
+Instead of writing matching `encode` and `decoder` functions by hand, derive a bidirectional codec once:
 
 ```elm
 import Json.Builder as JB
 import Json.Codec as JC
 
 type alias User =
-    { id : Int, name : String, age : Int, role : String }
+    { name : String
+    , age : Int
+    , bio : Maybe String
+    }
 
-defaultCodec : JC.CodecOf User
-defaultCodec =
+userCodec : JC.CodecOf User
+userCodec =
     derive JC.CodecOf User
 
--- Transform the default codec into a builder and customize specific properties:
-customCodec : JC.CodecOf User
-customCodec =
-    defaultCodec
+jsonText =
+    JB.encodeString 0 userCodec { name = "Ada", age = 36, bio = Nothing }
+
+decoded =
+    JB.decodeString userCodec jsonText
+```
+
+### Customizing fields with `Json.Builder`
+
+Need a different JSON key, a default value, a legacy fallback key, or custom parsing? Turn the derived codec into a builder and tweak just the fields that differ:
+
+```elm
+userCodec : JC.CodecOf User
+userCodec =
+    derive JC.CodecOf User
         |> JB.toBuilder
-        |> JB.rename #name "full_name"
-        |> JB.withGetter #name (\u -> String.toUpper u.name)
-        |> JB.withSetter #name (\v u -> { u | name = String.trim v })
-        |> JB.withCodec #age stringIntCodec
-        |> JB.omit #role "guest"
-        |> JB.extraEncode "greeting" (\u -> E.string ("Hi " ++ u.name))
-        |> JB.extraDecode "bonusId" D.int (\b u -> { u | id = u.id + b })
+        |> JB.rename #name "user_name"
+        |> JB.fallbackKey #name "username"
+        |> JB.optional #age 0
+        |> JB.omitNothing #bio
+        |> JB.mapSetter #name String.trim
         |> JB.build
 ```
 
-- Every `#field` modifier (`rename`, `withCodec`, `withEncoder`, `withDecoder`, `withGetter`,
-  `withSetter`, `mapGetter`, `mapSetter`, `optional`, `omit`, `omitEncode`, `include`, `modify`) is
-  checked at compile time for both field existence and exact field type.
-- Builders are infinitely composable: `customCodec |> JB.toBuilder |> JB.include #role |> JB.build`.
-- Standalone one-way protocols **`JC.EncoderOf`** and **`JC.DecoderOf`** are available for
-  encode-only or decode-only DTOs.
-- Custom types default to `{ "$tag": "Member", "$args": [ 7 ] }` and can be customized with
-  `JC.withUnionConfig` (`tagField`, `argsField`, `nullaryAsString`, `renameTag`, `unwrapNewtype`,
-  `flattenRecordPayload`).
-- **Additional wire-format modifiers (`Json.Builder` & `Json.Codec`)**:
-  - `JB.fallbackKey #field "legacyKey"` — falls back to one or more legacy JSON keys on decode.
-  - `JB.omitNothing #field` / `JB.omitWhen #field pred` — omits the key on encode when `Nothing` (or predicate holds) and defaults missing keys to `Nothing` on decode.
-  - `JC.stringDict valCodec` / `JC.intDict valCodec` — JSON-object-encoded `Dict String v` / `Dict Int v`.
-  - `unwrapNewtype = True` — unwraps single-constructor, 1-arg unions (`type Comment = Comment { ... }`) directly to their payload JSON.
-  - `flattenRecordPayload = True` — internally-tagged named-field unions (`{"t":"slider","min":0,"max":1}`).
+Available builder steps:
 
-### 4.3 Generic TEA Composition (`Tea`)
+| Helper | What it does |
+| --- | --- |
+| `JB.rename #f "key"` | Use `"key"` in JSON instead of the Elm field name |
+| `JB.fallbackKey #f "old_key"` | Accept `"old_key"` when decoding old JSON |
+| `JB.optional #f defaultVal` | Use `defaultVal` if the key is missing during decode |
+| `JB.omit #f defaultVal` | Skip encoding the field; fill `defaultVal` on decode |
+| `JB.omitNothing #f` | Omit a `Maybe` field when `Nothing`; decode missing/`null` as `Nothing` |
+| `JB.omitWhen #f pred` | Omit a field during encoding when `pred value` is `True` |
+| `JB.withCodec #f codec` | Use a custom `Json.Codec.Codec` for this field |
+| `JB.withEncoder` / `JB.withDecoder` | Replace only encoding or only decoding for a field |
+| `JB.mapGetter` / `JB.mapSetter` | Transform a field value before encoding or after decoding |
+| `JB.extraEncode` / `JB.extraDecode` | Add extra JSON keys (such as `"version": 1`) not stored on the record |
 
-Eliminates mechanical `Msg` wrapper constructors, `case` routing, `Html.map`, `Cmd.map`, and
-`Sub.map` boilerplate in multi-panel Elm applications while preserving pure TEA semantics (single
-`Model`, time-travel debugger, serialization).
+### Dictionaries, custom types, and local overrides (`using [...]`)
 
-#### Child component registration
+- **Dictionaries**: `JC.stringDict valueCodec` and `JC.intDict valueCodec` encode/decode `Dict String v` and `Dict Int v` as JSON objects.
+- **Custom types**: `derive JC.Codec MyUnion` works for custom types (including recursive ones). Adjust the JSON shape with `JC.withUnionConfig`:
+  - `unwrapNewtype = True` — unwraps a single-constructor wrapper like `type Comment = Comment { ... }` straight to its inner JSON object.
+  - `flattenRecordPayload = True` — merges a variant's tag and record fields into one flat JSON object (`{"t":"slider","min":0,"max":10}`).
+- **Local overrides (`using [...]`)**: Whenever a record contains a custom type that needs special handling, pass its codec right at the `derive` site — no global setup required:
+
 ```elm
-module Panel exposing (Model, Msg(..), init, update, view, subscriptions)
+orderCodec : JC.CodecOf Order
+orderCodec =
+    derive JC.CodecOf Order using [ statusCodec, JC.stringDict JC.int ]
+```
+
+---
+
+## 4. Composing TEA Apps (`Tea`)
+
+In a multi-panel Elm app, parents often write repetitive wrapper constructors and `case` branches just to forward messages to child components. `Tea` removes that plumbing.
+
+### Step 1: Register a child component once
+
+In the child module, declare a `Tea.Component` instance (this is the **only** place `instance` is used in application code):
+
+```elm
+module Counter exposing (Model, Msg, init, update, view)
+
 import Tea
+
+type alias Model = { count : Int }
+type Msg = Inc | Dec
 
 instance Tea.Component Model where
     type Msg = Msg
     update = update
-    subscriptions = subscriptions
+    subscriptions = \_ -> Sub.none
 ```
 
-Built-in container instances in [`Tea.elm`](../src/main/elm/lib/Tea.elm) automatically support
-dynamic keyed panels (`Dict comparable child`), indexed lists (`List child`), and optional panels
-(`Maybe child`), matching only when the inner `child` type itself has a `Tea.Component` instance.
+### Step 2: Derive a router in the parent
 
-#### Default routing via `Tea.MsgOf` (zero wrapper constructors)
+In the parent, let `Tea.MsgOf Model` generate the child-routing message type and derive a router:
+
 ```elm
+module Main exposing (..)
+
+import Counter
+import Tea
+
 type alias Model =
-    { left : Panel.Model
-    , right : Panel.Model
-    , picker : Picker.Model
-    , title : String              -- plain parent state: automatically skipped by router
+    { left : Counter.Model
+    , right : Counter.Model
+    , title : String
     }
 
 type Msg
-    = SetTitle String
-    | Child (Tea.MsgOf Model)     -- one constructor covers all child components
+    = ResetAll
+    | Child (Tea.MsgOf Model)
 
-router : Tea.RouterOf Model Msg
+router : Tea.RouterOf Model Msg (Tea.MsgOf Model)
 router =
     derive Tea.Router Model
         |> Tea.mount Child
-        |> Tea.toBuilder
-        |> Tea.afterWith #left
-            (\slots subMsg model ->
-                case subMsg of
-                    Panel.Inc ->
-                        Tea.dispatchSlot slots #right Panel.Inc
-                            { model | title = "synced" }
-
-                    _ ->
-                        ( model, Cmd.none )
-            )
-        |> Tea.withOut #picker Picker.componentWithOut
-            (\outMsg model ->
-                case outMsg of
-                    Picker.Selected s -> ( { model | title = s }, Cmd.none )
-                    Picker.Cleared    -> ( { model | title = "" }, Cmd.none )
-            )
-        |> Tea.build
-```
-
-Wire `update`, `subscriptions`, and `view` with `Tea.update`, `Tea.subscriptions`, `Tea.view`,
-`Tea.viewUnion`, and `Tea.initSlot`. `Tea.Router` also works on sum-type models
-(`type Doc = Primary Panel.Model | Secondary Panel.Model`).
-
-#### Optional explicit `Msg` mapping (`Tea.ExplicitRouter`)
-If you prefer explicit constructors in `Msg` (`Left Panel.Msg | Right Panel.Msg | SetTitle String`),
-`Tea.ExplicitRouter` supports both closed record models and custom union models (matching variants
-by constructor name or uniquely by child `Msg` type), with `Tea.explicitView` and
-`Tea.explicitViewUnion`:
-
-```elm
-router : Tea.ExplicitRouterOf Model Msg
-router =
-    derive Tea.ExplicitRouter ( Model, Msg )
-        |> Tea.toExplicitBuilder
-        |> Tea.afterExplicit #right (\_ m -> ( { m | note = "updated" }, Cmd.none ))
-        |> Tea.buildExplicit
 
 update : Msg -> Model -> ( Model, Cmd Msg )
-update =
-    Tea.updateWith router fallbackUpdate
+update msg model =
+    case msg of
+        ResetAll ->
+            ( { model | left = Counter.init, right = Counter.init }, Cmd.none )
+
+        Child sub ->
+            Tea.update router sub model
+
+view : Model -> Html Msg
+view model =
+    div []
+        [ Tea.view router #left Counter.view model
+        , Tea.view router #right Counter.view model
+        ]
 ```
 
-#### `OutMsg` and Context-Reading Child Components (`Tea.ComponentWithOut`, `Tea.ComponentWithContext`)
-- Children returning `( model, Cmd msg, Maybe outMsg )` expose a `Tea.ComponentWithOut model msg outMsg`
-  record, register a default `Tea.Component` via `Tea.ignoreOut`, and attach parent handlers via
-  `Tea.withOut` / `Tea.withOutExplicit` (running the child's `update` once and batching both `Cmd`s).
-- Children reading parent-supplied context (`ctx -> msg -> model -> ( model, Cmd msg )`) expose a
-  `Tea.ComponentWithContext ctx model msg` record and attach via `Tea.withContext` /
-  `Tea.withContextExplicit`.
+Plain fields like `title : String` are ignored automatically. Dynamic collections (`Dict k Child.Model`, `Maybe Child.Model`, `List Child.Model`) are routed automatically too.
 
-### 4.4 `Enum`, Dense `Enum.Table`, and Payload `Enum.TagName`
+### Customizing child wiring
 
-[`Enum.elm`](../src/main/elm/lib/Enum.elm) provides:
-- **`Enum a`** (nullary custom types only): `all`, `size`, `index`, `fromIndex`, `toString`,
-  `fromString`, `fromStringLower`, `fromBy`, `next`.
-- **`Enum.Table a v`**: $O(1)$ `Array`-backed total lookup tables (`table`, `get`, `set`,
-  `mapTable`, `toList`).
-- **`Enum.TagName a`**: works on **any** custom type (0–8 payload args, ignoring payload types via
-  `variantArgs = ignore`) to derive `tagName : a -> String` and `tagIndex : a -> Int`.
+Turn a router into a builder to hook into a child's lifecycle without losing automatic routing:
 
-### 4.5 Additional Bundled Generic Protocols
-
-All built purely in Elm on top of the same `protocol` / `instance` / `derive` / `#field` primitives
-and auto-resolved whenever `--ext=generics` is enabled:
-
-| Library | Protocol / API | Purpose |
-|---|---|---|
-| [`Default.elm`](../src/main/elm/lib/Default.elm) | `derive Default.Default R` | Zero/empty default values for records (`Default.value`). |
-| [`Db/Generic.elm`](../src/main/elm/lib/Db/Generic.elm) | `derive Db.Generic.RowDecoder R` | Positional SQL `Db.RowDecoder` for records (`Int`, `Float`, `String`, `Bool`, `Maybe`). |
-| [`Kv/Codec.elm`](../src/main/elm/lib/Kv/Codec.elm) | `derive Kv.Codec.CodecOf R` | Builder-capable `key=value` line config codec (`parse`, `format`, `rename`, `optional`, `omit`). |
-| [`Form/Editor.elm`](../src/main/elm/lib/Form/Editor.elm) | `derive Form.Editor.EditorOf R` | Declarative builder-style HTML record form/inspector (`label`, `range`, `intRange`, `color`, `textarea`, `select`, `hide`, `view`). |
-| [`Combine.elm`](../src/main/elm/lib/Combine.elm) | `derive Combine.Semigroup R`, `derive Combine.Average R` | Field-by-field record merging (`combine`, right-biased `Maybe` override) and numeric record averaging (`average`). |
-| [`Fuzz/Generic.elm`](../src/main/elm/lib/Fuzz/Generic.elm) | `derive Fuzz.Generic.Fuzzer T` | Generic `Fuzz.Fuzzer` derivation for records and custom unions. |
-| [`Record.elm`](../src/main/elm/lib/Record.elm) | `derive Record.Table R` | Homogeneous record reflection (`keys`, `values`, `toPairs`, `mapValues`, `fromDict`); statically rejects mixed-type records. |
-| [`Prism.elm`](../src/main/elm/lib/Prism.elm) | `Prism s a`, `Prism.composeField` | First-class union prisms composing cleanly with `#field` lenses. |
-| [`Uniplate.elm`](../src/main/elm/lib/Uniplate.elm) | `derive Uniplate.Plate Expr` | Generic recursive AST traversal & rewriting (`children`, `descend`, `transform`, `transformTopDown`, `rewrite`, `universe`). |
+- `Tea.after #left (\m -> ...)` — run parent logic after a child updates.
+- `Tea.withOut #picker Picker.component handleOutMsg` — connect a child that returns `( model, Cmd msg, Maybe outMsg )`.
+- `Tea.withContext #editor Editor.component (\model -> ctx)` — pass read-only parent context into a child's `update` and `subscriptions`.
+- `derive Tea.ExplicitRouter ( Model, Msg )` — prefer writing your own `type Msg = LeftMsg Counter.Msg | RightMsg Counter.Msg`? Use `Tea.ExplicitRouter` (works on both record models and page-union models).
 
 ---
 
-## 5. Always-On Supersets of Stock Elm 0.19.1
+## 5. Built-In Generic Libraries
 
-Independent of `--ext=generics`, this toolchain also accepts a small set of backwards-compatible
-supersets (see also [language-coverage.md](language-coverage.md#beyond-stock-elm)):
+Every built-in generic library follows the exact same pattern:
 
-| Superset | Stock Elm 0.19.1 | Here |
-|---|---|---|
-| `type` / `type alias` inside `let` | Forbidden | Allowed; constructors scope to the `let` block. |
-| Non-local record-update base | Bare local variable only (`{ r \| x = 1 }`) | Any record expression (`{ Chart.defaults \| width = 800 }`, `{ model.cfg \| x = 1 }`), desugared in the parser. |
-| User-defined infix operators in app code | Restricted to packages | Allowed in application modules (`(+++) a b = ...`, `infix left 6 (+++) = ...`). |
-| Extra `Char` predicates | Not in `elm/core` | `Char.isSpace`, `Char.isPunctuation`, `Char.isControl`. |
-| Bundled toolchain libraries | Separate packages | Built-in pure/runtime libraries (`Posix`, `Bash`, `Awk`, `M4`, `Csv`, `Bytes`, `Server`, `Db`, `Backend`, `Site`, `Build`, `Test`/`Expect`/`Fuzz`, `*.Extra`); see [libraries.md](libraries.md). |
+1. Import the module.
+2. Call `derive ... MyType` (optionally with `using [ ... ]` for custom types).
+3. Use ordinary Elm functions on the result.
+
+| Module | What it does | Example |
+| --- | --- | --- |
+| **`Enum`** | Lists, string conversion, `next`, $O(1)$ lookup `Table` for simple enums; `TagName` for constructor names on any union | `derive Enum.Enum Color`<br>`derive Enum.TagName Layout` |
+| **`Default`** | Zero/empty default value for any record (`0`, `""`, `False`, `Nothing`, `[]`, `Dict.empty`) | `Default.value (derive Default.Default Settings)` |
+| **`Merge`** | Field-by-field record merging (`Merger`) and numeric record averaging (`Average`) | `Merge.merge (derive Merge.Merger CellStyle)`<br>`Merge.average (derive Merge.Average Snapshot)` |
+| **`Record`** | Inspect or transform records whose fields all share the same type (`keys`, `values`, `toPairs`, `mapValues`, `fromDict`) | `Record.toPairs (derive Record.Table Palette) p` |
+| **`Walk`** | Traverse and rewrite recursive trees / syntax trees (`children`, `descend`, `transform`, `rewrite`, `allNodes`) | `Walk.transform (derive Walk.Walker Expr) step ast` |
+| **`Kv.Codec`** | Parse and format `key=value` config text with builder modifiers (`rename`, `optional`, `omit`, `withCodec`) | `derive Kv.Codec.CodecOf Settings` |
+| **`Form.Editor`** | Generate HTML forms for records with builder modifiers (`label`, `placeholder`, `range`, `intRange`, `color`, `textarea`, `select`, `hide`, `withWidget`) | `derive Form.Editor.EditorOf Form` |
+| **`Db.Generic`** | Positional SQL `Db.RowDecoder` for records (keeps `Db` itself 100% standard Elm) | `Db.Generic.toRowDecoder (derive Db.Generic.RowDecoder Row)` |
+| **`Fuzz.Generic`** | `Fuzz.Fuzzer` generator for records and custom types in tests (keeps `Fuzz` itself 100% standard Elm) | `Fuzz.Generic.toFuzzer (derive Fuzz.Generic.Fuzzer User)` |
+
+---
+
+## 6. Keeping It Simple (What Is Intentionally Restricted)
+
+To prevent projects from drifting away from Elm's readability and simplicity:
+
+- **No user-defined `protocol` declarations.** Generic derivations are built into the standard library (like Elm's built-in `number` and `comparable`). Application code only *uses* `derive`.
+- **No global `instance` declarations except `Tea.Component`.** When a record contains a custom type, pass the custom behavior right where you call `derive` using `using [ ... ]`. Everything stays local and easy to trace.
+- **No exposed derivation plumbing.** Internal compiler hooks are hidden from every library's public API so docs and autocomplete stay small and focused.
+
+*(Compiler maintainers: new generic standard-library modules can still be added in pure Elm under `src/main/elm/lib/` and registered in `BundledLibs.GENERIC_KNOWN` without changing the compiler.)*

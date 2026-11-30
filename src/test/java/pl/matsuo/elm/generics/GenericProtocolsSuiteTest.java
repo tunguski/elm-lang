@@ -135,12 +135,12 @@ class GenericProtocolsSuiteTest {
   }
 
   @Test
-  void combineSemigroupAndAverageWorkOnRecords() {
+  void mergeAndAverageWorkOnRecords() {
     String src =
         """
         module Main exposing (..)
 
-        import Combine
+        import Merge
 
         type alias Style =
             { classes : List String
@@ -149,13 +149,13 @@ class GenericProtocolsSuiteTest {
             , size : Maybe Int
             }
 
-        styleMerge : Combine.Semigroup Style
+        styleMerge : Merge.Merger Style
         styleMerge =
-            derive Combine.Semigroup Style
+            derive Merge.Merger Style
 
         merged : Style
         merged =
-            Combine.combine styleMerge
+            Merge.merge styleMerge
                 { classes = [ "a" ], bold = False, color = Just "red", size = Just 12 }
                 { classes = [ "b" ], bold = True, color = Nothing, size = Just 16 }
 
@@ -173,13 +173,13 @@ class GenericProtocolsSuiteTest {
             , count : Int
             }
 
-        snapAvg : Combine.Average Snapshot
+        snapAvg : Merge.Average Snapshot
         snapAvg =
-            derive Combine.Average Snapshot
+            derive Merge.Average Snapshot
 
         avgSnap : Snapshot
         avgSnap =
-            Combine.average snapAvg
+            Merge.average snapAvg
                 [ { wellbeing = 1.0, trust = 0.2, count = 10 }
                 , { wellbeing = 3.0, trust = 0.8, count = 20 }
                 ]
@@ -390,34 +390,34 @@ class GenericProtocolsSuiteTest {
   }
 
   @Test
-  void prismAndUniplateTransformRecursiveAsts() {
+  void fieldVariantAndWalkTransformRecursiveAsts() {
     String src =
         """
         module Main exposing (..)
 
-        import Prism exposing (Prism)
-        import Uniplate
+        import Field exposing (Variant)
+        import Walk
 
         type ItemKind
             = Consumable String
             | Equipment { name : String, damage : Int }
 
-        equipPrism : Prism ItemKind { name : String, damage : Int }
-        equipPrism =
+        equipVariant : Variant ItemKind { name : String, damage : Int }
+        equipVariant =
             { preview = \\k -> case k of
                 Equipment e -> Just e
                 _ -> Nothing
             , review = Equipment
             }
 
-        dmgOptic =
-            Prism.composeField equipPrism #damage
+        dmgField =
+            Field.variantField equipVariant #damage
 
         boostedDmg : Int
         boostedDmg =
             Equipment { name = "Sword", damage = 5 }
-                |> dmgOptic.modify (\\d -> d + 3)
-                |> dmgOptic.preview
+                |> dmgField.modify (\\d -> d + 3)
+                |> dmgField.preview
                 |> Maybe.withDefault 0
 
         type Expr
@@ -425,9 +425,9 @@ class GenericProtocolsSuiteTest {
             | Add Expr Expr
             | Call String (List Expr)
 
-        exprPlate : Uniplate.Plate Expr Expr
-        exprPlate =
-            derive Uniplate.Plate Expr
+        exprWalker : Walk.Walker Expr Expr
+        exprWalker =
+            derive Walk.Walker Expr
 
         ast : Expr
         ast =
@@ -436,13 +436,13 @@ class GenericProtocolsSuiteTest {
         doubledSum : Int
         doubledSum =
             ast
-                |> Uniplate.transform exprPlate
+                |> Walk.transform exprWalker
                     (\\e ->
                         case e of
                             Lit n -> Lit (n * 2)
                             other -> other
                     )
-                |> Uniplate.universe exprPlate
+                |> Walk.allNodes exprWalker
                 |> List.filterMap
                     (\\e ->
                         case e of
@@ -453,7 +453,7 @@ class GenericProtocolsSuiteTest {
 
         folded : Expr
         folded =
-            Uniplate.rewrite exprPlate
+            Walk.rewrite exprWalker
                 (\\e ->
                     case e of
                         Add (Lit a) (Lit b) -> Just (Lit (a + b))

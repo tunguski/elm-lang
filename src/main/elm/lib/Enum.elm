@@ -18,20 +18,6 @@ module Enum exposing
     , TagName
     , tagName
     , tagIndex
-    , unionStart
-    , variant0
-    , unionFinish
-    , tagStart
-    , tagVariant0
-    , tagVariant1
-    , tagVariant2
-    , tagVariant3
-    , tagVariant4
-    , tagVariant5
-    , tagVariant6
-    , tagVariant7
-    , tagVariant8
-    , tagFinish
     )
 
 {-| Generic derivation for nullary custom types (`Enum`) and dense `Array`-backed lookup tables

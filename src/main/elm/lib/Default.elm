@@ -2,22 +2,6 @@ module Default exposing
     ( Default
     , value
     , custom
-    , int
-    , float
-    , string
-    , bool
-    , char
-    , unit
-    , maybe
-    , list
-    , array
-    , set
-    , dict
-    , tuple2
-    , tuple3
-    , recordStart
-    , recordField
-    , recordFinish
     )
 
 {-| Generic default / empty value derivation for records (requires `--ext=generics`).

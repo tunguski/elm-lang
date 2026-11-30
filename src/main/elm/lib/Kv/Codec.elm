@@ -1,8 +1,5 @@
 module Kv.Codec exposing
     ( Codec
-    , FieldCodec
-    , RecordCodec(..)
-    , RecordBuilder(..)
     , CodecOf
     , BuilderOf
     , custom
@@ -22,11 +19,6 @@ module Kv.Codec exposing
     , optional
     , omit
     , withCodec
-    , initField
-    , compileStart
-    , compileField
-    , compileFinish
-    , wrapRecord
     )
 
 {-| Generic `key=value` line-oriented config codec & builder (requires `--ext=generics`).

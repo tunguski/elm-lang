@@ -129,8 +129,17 @@ public final class GenericElaborator {
     // 2) Rewrite module declarations.
     for (Decl d : m.decls()) {
       switch (d) {
-        case Decl.Protocol ignored -> {
-          // Pure compile-time metadata; its hook functions are already normal Decl.Values.
+        case Decl.Protocol pr -> {
+          // Pure compile-time metadata; its hook functions are normal Decl.Values.
+          // Expose any local hook names in the elaborated module so generated qualified calls stay valid Elm.
+          pr.hooks()
+              .values()
+              .forEach(
+                  hv -> {
+                    if (hv instanceof Expr.Var vr && vr.module() == null) {
+                      extraExposed.add(vr.name());
+                    }
+                  });
         }
         case Decl.Instance inst -> {
           String synName = infer.syntheticNameFor(m.name(), inst);

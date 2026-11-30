@@ -48,14 +48,6 @@ module Tea exposing
     , withOutExplicit
     , withContextExplicit
     , overrideExplicit
-    , makeSlot
-    , makeUnionSlot
-    , runSlot
-    , runUnionSlot
-    , slotSubs
-    , unionSlotSubs
-    , makeRouter
-    , makeExplicitRouter
     )
 
 {-| Generic TEA (The Elm Architecture) composition and routing (requires `--ext=generics`).

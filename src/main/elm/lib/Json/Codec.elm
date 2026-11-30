@@ -50,38 +50,9 @@ module Json.Codec exposing
     , recordDecoder
     , recordDecodeString
     , recordDecodeValue
-    , initField
-    , compileStart
-    , compileField
-    , compileFinish
-    , wrapRecord
-    , recordStart
-    , recordField
-    , recordFinish
-    , unionStart
-    , variant0
-    , variant1
-    , variant2
-    , variant3
-    , variant4
-    , variant5
-    , variant6
-    , variant7
-    , variant8
-    , unionFinish
-    , initFieldEncoder
-    , encCompileStart
-    , encCompileField
-    , encCompileFinish
-    , wrapRecordEncoder
     , toEncoderBuilder
     , buildEncoder
     , runRecordEncoder
-    , initFieldDecoder
-    , decCompileStart
-    , decCompileField
-    , decCompileFinish
-    , wrapRecordDecoder
     , toDecoderBuilder
     , buildDecoder
     , runRecordDecoder

@@ -1,8 +1,5 @@
 module Form.Editor exposing
     ( Widget
-    , FieldSpec
-    , RecordEditor(..)
-    , RecordEditorBuilder(..)
     , EditorOf
     , BuilderOf
     , customWidget
@@ -23,11 +20,6 @@ module Form.Editor exposing
     , select
     , hide
     , withWidget
-    , initField
-    , compileStart
-    , compileField
-    , compileFinish
-    , wrapRecord
     )
 
 {-| Declarative builder-style HTML form / inspector generator for records (requires `--ext=generics`).

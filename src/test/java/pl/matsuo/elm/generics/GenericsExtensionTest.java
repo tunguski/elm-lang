@@ -136,15 +136,12 @@ class GenericsExtensionTest {
   }
 
   @Test
-  void staticallyTypedFieldTableAndSetterMap() {
+  void staticallyTypedFieldTableAndVariantAccessors() {
     String src =
         """
         module TableDemo exposing (..)
 
-        import Field exposing (Field, Setter)
-        import Json.Decode as D
-        import Json.Encode as E
-        import Json.SetterMap as SM
+        import Field exposing (Field, Setter, Variant)
 
         type alias User =
             { id : Int
@@ -156,10 +153,6 @@ class GenericsExtensionTest {
         userFields =
             derive Field.Table User
 
-        userSetters : SM.SetterMap User
-        userSetters =
-            derive SM.SetterMap User
-
         initial : User
         initial =
             { id = 1, name = "Ada", active = False }
@@ -170,24 +163,31 @@ class GenericsExtensionTest {
                 |> userFields.name.set "Grace"
                 |> userFields.active.set True
 
-        updatedViaMap : Result D.Error User
-        updatedViaMap =
-            SM.applyObject
-                (E.object [ ( "name", E.string "Linus" ), ( "id", E.int 99 ) ])
-                userSetters
-                initial
+        type Account
+            = Guest
+            | Member User
 
-        unknownFieldFails : Bool
-        unknownFieldFails =
-            case SM.applyField "nope" (E.int 1) userSetters initial of
-                Err _ -> True
-                Ok _ -> False
+        memberVariant : Variant Account User
+        memberVariant =
+            { preview = \\a -> case a of
+                Member u -> Just u
+                Guest -> Nothing
+            , review = Member
+            }
 
-        wrongTypeFails : Bool
-        wrongTypeFails =
-            case SM.applyField "id" (E.string "not-an-int") userSetters initial of
-                Err _ -> True
-                Ok _ -> False
+        memberName =
+            Field.variantField memberVariant #name
+
+        renamedMember : String
+        renamedMember =
+            Member initial
+                |> memberName.set "Linus"
+                |> memberName.preview
+                |> Maybe.withDefault ""
+
+        guestUnchanged : Bool
+        guestUnchanged =
+            Field.isVariant memberVariant (memberName.set "Nobody" Guest)
         """;
 
     TypeChecker.checkModule(src, Extensions.GENERICS);
@@ -196,11 +196,8 @@ class GenericsExtensionTest {
     assertEquals(
         "{ id = 1, name = \"Grace\", active = True }",
         Show.plain(p.value("TableDemo", "updatedViaTable")));
-    assertEquals(
-        "Ok { id = 99, name = \"Linus\", active = False }",
-        Show.plain(p.value("TableDemo", "updatedViaMap")));
-    assertEquals(Boolean.TRUE, p.value("TableDemo", "unknownFieldFails"));
-    assertEquals(Boolean.TRUE, p.value("TableDemo", "wrongTypeFails"));
+    assertEquals("Linus", p.value("TableDemo", "renamedMember"));
+    assertEquals(Boolean.FALSE, p.value("TableDemo", "guestUnchanged"));
   }
 
   @Test
@@ -313,54 +310,62 @@ class GenericsExtensionTest {
   }
 
   @Test
-  void userDefinedCustomProtocolWorksWithoutCompilerChanges() {
-    // Define a brand new generic Show protocol in pure Elm!
-    String src =
+  void userDefinedProtocolAndNonTeaInstanceAreRejected() {
+    String userProtocol =
         """
         module CustomShow exposing (..)
 
-        import Field exposing (Field)
-
-        type alias ShowFn a =
-            a -> String
-
-        recordStart_ : ctor -> (r -> List String)
-        recordStart_ _ _ =
-            []
-
-        recordField_ : Field r a -> ShowFn a -> (r -> List String) -> (r -> List String)
-        recordField_ f showA acc r =
-            acc r ++ [ f.name ++ "=" ++ showA (f.get r) ]
-
-        recordFinish_ : (r -> List String) -> ShowFn r
-        recordFinish_ acc r =
-            "{" ++ String.join "," (acc r) ++ "}"
-
         protocol Show a where
-            recordStart = recordStart_
-            recordField = recordField_
-            recordFinish = recordFinish_
-
-        instance Show Int = String.fromInt
-        instance Show String = \\s -> "'" ++ s ++ "'"
-
-        type alias Item =
-            { id : Int
-            , label : String
-            }
-
-        showItem : ShowFn Item
-        showItem =
-            derive Show Item
-
-        main : String
-        main =
-            showItem { id = 7, label = "widget" }
+            kind = leaf
         """;
 
-    TypeChecker.checkModule(src, Extensions.GENERICS);
-    Project p = Project.load(Extensions.GENERICS, src);
-    assertEquals("{id=7,label='widget'}", p.value("CustomShow", "main"));
+    ElmTypeError protoErr =
+        assertThrows(
+            ElmTypeError.class, () -> TypeChecker.checkModule(userProtocol, Extensions.GENERICS));
+    assertTrue(
+        protoErr.getMessage().contains("internal to the standard library"), protoErr.getMessage());
+
+    String userInstance =
+        """
+        module CustomDefault exposing (..)
+
+        import Default
+
+        type Align = Left | Right
+
+        instance Default.Default Align = Default.custom Left
+        """;
+
+    ElmTypeError instErr =
+        assertThrows(
+            ElmTypeError.class, () -> TypeChecker.checkProject(Extensions.GENERICS, userInstance));
+    assertTrue(
+        instErr.getMessage().contains("only allowed for `Tea.Component`"), instErr.getMessage());
+    assertTrue(instErr.getMessage().contains("using [ ... ]"), instErr.getMessage());
+
+    // Local `using [...]` override works cleanly without global `instance` declarations!
+    String localUsing =
+        """
+        module LocalOverride exposing (..)
+
+        import Default
+
+        type Align = Left | Right
+
+        type alias Box = { align : Align, label : String }
+
+        emptyBox : Box
+        emptyBox =
+            Default.value (derive Default.Default Box using [ Default.custom Left ])
+
+        isLeft : Bool
+        isLeft =
+            emptyBox.align == Left && emptyBox.label == ""
+        """;
+
+    TypeChecker.checkProject(Extensions.GENERICS, localUsing);
+    Project p = Project.load(Extensions.GENERICS, localUsing);
+    assertEquals(Boolean.TRUE, p.value("LocalOverride", "isLeft"));
   }
 
   @Test
