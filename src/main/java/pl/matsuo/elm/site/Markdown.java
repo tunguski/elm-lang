@@ -17,6 +17,7 @@ public final class Markdown {
 
   private static final Pattern CODE = Pattern.compile("`([^`]+)`");
   private static final Pattern BOLD = Pattern.compile("\\*\\*([^*]+)\\*\\*");
+  private static final Pattern ITALIC = Pattern.compile("(?<!\\*)\\*([^*\\s](?:[^*]*[^*\\s])?)\\*(?!\\*)");
   private static final Pattern LINK = Pattern.compile("\\[([^\\]]+)\\]\\(([^)]+)\\)");
   private static final Pattern HEADING = Pattern.compile("^(#{1,6})\\s+(.*)$");
   // A list item: optional indent, then a `-`/`*` bullet or an `N.` ordered marker, then the content.
@@ -46,11 +47,25 @@ public final class Markdown {
         i++;
         continue;
       }
+      if (t.matches("[-*_]{3,}")) {
+        flushPara(out, para);
+        out.append("<hr>\n");
+        i++;
+        continue;
+      }
       Matcher h = HEADING.matcher(t);
       if (h.matches()) {
         flushPara(out, para);
         int level = h.group(1).length();
-        out.append("<h").append(level).append(">").append(inline(h.group(2))).append("</h").append(level).append(">\n");
+        String text = h.group(2);
+        String id = slugify(text);
+        if (level >= 2 && !id.isEmpty()) {
+          out.append("<h").append(level).append(" id=\"").append(id).append("\">")
+              .append(inline(text)).append("</h").append(level).append(">\n");
+        } else {
+          out.append("<h").append(level).append(">").append(inline(text))
+              .append("</h").append(level).append(">\n");
+        }
         i++;
         continue;
       }
@@ -216,20 +231,56 @@ public final class Markdown {
     if (t.startsWith("|")) {
       t = t.substring(1);
     }
-    if (t.endsWith("|")) {
+    if (t.endsWith("|") && !t.endsWith("\\|")) {
       t = t.substring(0, t.length() - 1);
     }
-    return java.util.Arrays.stream(t.split("\\|", -1)).map(String::strip).toList();
+    List<String> out = new ArrayList<>();
+    StringBuilder cur = new StringBuilder();
+    boolean inCode = false;
+    for (int i = 0; i < t.length(); i++) {
+      char c = t.charAt(i);
+      if (c == '\\' && i + 1 < t.length() && t.charAt(i + 1) == '|') {
+        cur.append('|');
+        i++;
+      } else if (c == '`') {
+        inCode = !inCode;
+        cur.append(c);
+      } else if (c == '|' && !inCode) {
+        out.add(cur.toString().strip());
+        cur.setLength(0);
+      } else {
+        cur.append(c);
+      }
+    }
+    out.add(cur.toString().strip());
+    return out;
   }
 
-  /** Inline formatting: escape HTML, then apply `code`, **bold** and [links](url). */
+  /** Inline formatting: escape HTML, protect `code` spans, then apply **bold**, *italic*, and [links](url). */
   private static String inline(String s) {
     String e = escape(s);
-    e = CODE.matcher(e).replaceAll(m -> "<code>" + Matcher.quoteReplacement(m.group(1)) + "</code>");
+    List<String> codeSpans = new ArrayList<>();
+    e = CODE.matcher(e).replaceAll(m -> {
+      int idx = codeSpans.size();
+      codeSpans.add("<code>" + m.group(1) + "</code>");
+      return "\u0000CODE" + idx + "\u0000";
+    });
     e = BOLD.matcher(e).replaceAll(m -> "<strong>" + Matcher.quoteReplacement(m.group(1)) + "</strong>");
+    e = ITALIC.matcher(e).replaceAll(m -> "<em>" + Matcher.quoteReplacement(m.group(1)) + "</em>");
     e = LINK.matcher(e).replaceAll(m -> "<a href=\"" + Matcher.quoteReplacement(m.group(2)) + "\">"
         + Matcher.quoteReplacement(m.group(1)) + "</a>");
+    for (int i = 0; i < codeSpans.size(); i++) {
+      e = e.replace("\u0000CODE" + i + "\u0000", codeSpans.get(i));
+    }
     return e;
+  }
+
+  private static String slugify(String heading) {
+    String stripped = heading.replaceAll("`([^`]+)`", "$1").replaceAll("\\*\\*([^*]+)\\*\\*", "$1");
+    return stripped.toLowerCase()
+        .replaceAll("[^a-z0-9\\s-]", "")
+        .trim()
+        .replaceAll("\\s+", "-");
   }
 
   private static String escape(String s) {
@@ -241,6 +292,8 @@ public final class Markdown {
     return switch (lang) {
       case "elm" -> "language-elm";
       case "bash", "sh", "shell", "console" -> "language-bash";
+      case "json" -> "language-json";
+      case "sql" -> "language-sql";
       default -> "";
     };
   }

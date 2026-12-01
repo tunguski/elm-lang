@@ -86,6 +86,38 @@ class MarkdownTest {
     assertTrue(html.indexOf("<pre>") < html.indexOf("</ul>"), "code is inside the list: " + html);
   }
 
+  @Test
+  void rendersHorizontalRulesItalicAnchorsJsonSqlAndEscapedTablePipes() {
+    String md =
+        """
+        ## Custom Types
+
+        Use *italic* and `a * b` safely.
+
+        ---
+
+        | Syntax | Notes |
+        | --- | --- |
+        | `{ r \\| f = v }` | record update |
+
+        ```json
+        {"ok": true}
+        ```
+
+        ```sql
+        SELECT 1
+        ```
+        """;
+    String html = Markdown.toHtml(md);
+    assertTrue(html.contains("<h2 id=\"custom-types\">Custom Types</h2>"), html);
+    assertTrue(html.contains("<em>italic</em>"), html);
+    assertTrue(html.contains("<code>a * b</code>"), html);
+    assertTrue(html.contains("<hr>"), html);
+    assertTrue(html.contains("<td><code>{ r | f = v }</code></td><td>record update</td>"), html);
+    assertTrue(html.contains("<code class=\"language-json\">"), html);
+    assertTrue(html.contains("<code class=\"language-sql\">"), html);
+  }
+
   private static int countOccurrences(String haystack, String needle) {
     int n = 0;
     for (int i = haystack.indexOf(needle); i >= 0; i = haystack.indexOf(needle, i + needle.length())) {

@@ -424,7 +424,14 @@ public final class JsCompiler {
 
   /** A full HTML page hosting {@link #appBundleProject}. */
   public static String htmlPageProject(String driver, String... sources) {
-    return Js.htmlAppPage(appBundleProject(sources) + "\n" + (driver == null ? "" : driver));
+    return htmlPageProjectWithExtensions(pl.matsuo.elm.config.Extensions.STANDARD, driver, sources);
+  }
+
+  /** A full HTML page hosting {@link #appBundleProject} with opt-in language extensions. */
+  public static String htmlPageProjectWithExtensions(
+      pl.matsuo.elm.config.Extensions extensions, String driver, String... sources) {
+    return Js.htmlAppPage(
+        appBundleProject(extensions, sources) + "\n" + (driver == null ? "" : driver));
   }
 
   /** Orders modules so an imported module is emitted before its importer (cycles keep order). */

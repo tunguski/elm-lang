@@ -64,10 +64,10 @@ directions.
 A few deliberate supersets and opt-in language extensions (see **[docs/extensions.md](extensions.md)** for the full guide):
 
 - **Opt-in generics & TEA composition (`--ext=generics` / `"extensions": ["generics"]` in `elm.json`)** —
-  first-class typed field lenses (`#field`), type-level `Fields f r`, open `protocol`/`instance`/`derive`
-  derivation, `Field.Table`, `Json.SetterMap`, customizable generic JSON codecs (`Json.Codec`/`Json.Builder`),
-  generic TEA routing (`Tea.Component`, `Tea.MsgOf`, `Tea.Router`, `Tea.ExplicitRouter`, `Tea.ComponentWithOut`),
-  and `elm expand` to inspect/export plain Elm.
+  first-class typed field lenses (`#field`), `Field.Variant`, customizable generic JSON codecs
+  (`Json.Codec`/`Json.Builder`), generic TEA routing (`Tea.Component`, `Tea.MsgOf`, `Tea.Router`,
+  `Tea.ExplicitRouter`), plus built-in derivations for `Enum`, `Default`, `Merge`, `Record`, `Walk`,
+  `Kv.Codec`, `Form.Editor`, `Db.Generic`, `Fuzz.Generic`, and `elm expand` to inspect/export plain Elm.
 - **`type` / `type alias` in a `let`** — handy for local helper types; stock Elm forbids it.
 - **Non-local record-update bases** — e.g. `{ Chart.defaults | width = 800 }`; stock Elm requires a bare local variable.
 - **User-defined infix operators in application code** — stock Elm reserves these for packages.

@@ -220,10 +220,21 @@ public final class SiteGenerator {
       b.append(navLink("rts.html", "RTS Mini game"));
     }
     b.append("</div>");
-    if (!docs.isEmpty()) {
+    List<DocPage> regularDocs =
+        docs.stream().filter(d -> !isExtensionDoc(d.slug())).toList();
+    List<DocPage> extDocs =
+        docs.stream().filter(d -> isExtensionDoc(d.slug())).toList();
+    if (!regularDocs.isEmpty()) {
       b.append("<div class=\"group\"><span class=\"label\">Guides</span>");
-      for (DocPage d : docs) {
-        b.append(navLink(d.slug() + ".html", d.title()));
+      for (DocPage d : regularDocs) {
+        b.append(navLink(d.slug() + ".html", navLabelFor(d)));
+      }
+      b.append("</div>");
+    }
+    if (!extDocs.isEmpty()) {
+      b.append("<div class=\"group\"><span class=\"label\">Extensions</span>");
+      for (DocPage d : extDocs) {
+        b.append(navLink(d.slug() + ".html", navLabelFor(d)));
       }
       b.append("</div>");
     }
@@ -311,8 +322,34 @@ public final class SiteGenerator {
     if (docsDir == null || !Files.isDirectory(docsDir)) {
       return pages;
     }
-    // A readable order: the examples overview first, then the how-to guides, then anything else.
-    List<String> preferred = List.of("examples", "scripting", "server");
+    // A readable order: regular Elm & toolchain guides first, then Extensions overview + per-extension pages.
+    List<String> preferred =
+        List.of(
+            "elm-language",
+            "examples",
+            "scripting",
+            "server",
+            "build",
+            "site",
+            "backends",
+            "ts-backend",
+            "libraries",
+            "lsp",
+            "language-coverage",
+            "file-decomposition",
+            "extensions",
+            "ext-fields",
+            "ext-json",
+            "ext-tea",
+            "ext-enums",
+            "ext-defaults",
+            "ext-merge",
+            "ext-records",
+            "ext-walk",
+            "ext-kv",
+            "ext-forms",
+            "ext-db",
+            "ext-fuzz");
     List<Path> files;
     try (var s = Files.list(docsDir)) {
       files =
@@ -347,28 +384,53 @@ public final class SiteGenerator {
     return name.substring(0, name.length() - ".md".length());
   }
 
-  /** The page title: the first {@code # heading}, else the slug. */
+  /** The page title: the first {@code # heading} (with Markdown backticks stripped), else the slug. */
   private static String docTitle(String source, String slug) {
     for (String line : source.split("\n", -1)) {
       String t = line.strip();
       if (t.startsWith("# ")) {
-        return t.substring(2).strip();
+        return t.substring(2).strip().replace("`", "");
       }
     }
     return slug;
   }
 
+  private static boolean isExtensionDoc(String slug) {
+    return slug.equals("extensions") || slug.startsWith("ext-");
+  }
+
+  private static String navLabelFor(DocPage d) {
+    return switch (d.slug()) {
+      case "elm-language" -> "Elm Language";
+      case "extensions" -> "Overview";
+      case "ext-fields" -> "Fields & Variants";
+      case "ext-json" -> "JSON Codecs";
+      case "ext-tea" -> "TEA Routing";
+      case "ext-enums" -> "Enums & Tags";
+      case "ext-defaults" -> "Defaults";
+      case "ext-merge" -> "Merging & Averaging";
+      case "ext-records" -> "Homogeneous Records";
+      case "ext-walk" -> "Tree Walking";
+      case "ext-kv" -> "Key=Value Configs";
+      case "ext-forms" -> "HTML Forms";
+      case "ext-db" -> "SQL Row Decoders";
+      case "ext-fuzz" -> "Test Fuzzers";
+      default -> d.title();
+    };
+  }
+
   /**
    * Rewrites relative Markdown links so they work in the flat gallery: links into the repo
    * ({@code ../src/...}) become absolute GitHub URLs on the default branch (keeping their original
-   * extension — they're source files, not gallery pages); a link to a sibling guide ({@code foo.md})
-   * becomes {@code foo.html}. Repo links are rewritten first so the {@code .md → .html} rule (which
-   * skips {@code https://} URLs) never touches a repo source file.
+   * extension — they're source files, not gallery pages); a link to a sibling guide ({@code foo.md}
+   * or {@code foo.md#sec}) becomes {@code foo.html} / {@code foo.html#sec}. Repo links are rewritten
+   * first so the {@code .md → .html} rule (which skips {@code https://} URLs) never touches a repo
+   * source file.
    */
   private static String rewriteDocLinks(String md) {
     String repo = "https://github.com/tunguski/elm-lang/blob/master/";
     return md.replaceAll("\\]\\(\\.\\./([^)]+)\\)", "](" + repo + "$1)")
-        .replaceAll("\\]\\((?!https?://)([^)]+?)\\.md\\)", "]($1.html)");
+        .replaceAll("\\]\\((?!https?://)([^)#]+?)\\.md(#[^)]*)?\\)", "]($1.html$2)");
   }
 
   private Built buildExample(Example ex) throws IOException {
@@ -721,7 +783,8 @@ public final class SiteGenerator {
     // body margin so its 100vh layout fills the viewport exactly (no page scrollbar).
     Files.writeString(
         outDir.resolve("editor.html"),
-        JsCompiler.htmlPageProject(null, sources)
+        JsCompiler.htmlPageProjectWithExtensions(
+                extensionsOf(Path.of("projects/elm-editor/elm.json")), null, sources)
             .replace(
                 "</head>",
                 "<link rel=\"stylesheet\" href=\"editor.css\">"
@@ -761,6 +824,14 @@ public final class SiteGenerator {
     return true;
   }
 
+  private static pl.matsuo.elm.config.Extensions extensionsOf(Path elmJson) throws IOException {
+    if (!Files.exists(elmJson)) {
+      return pl.matsuo.elm.config.Extensions.STANDARD;
+    }
+    return pl.matsuo.elm.pkg.ElmJson.parse(Files.readString(elmJson, StandardCharsets.UTF_8))
+        .extensions();
+  }
+
   private void writeRtsPage(String nav) throws IOException {
     String[] sources = new String[RTS_MODULES.length];
     for (int i = 0; i < RTS_MODULES.length; i++) {
@@ -768,7 +839,10 @@ public final class SiteGenerator {
     }
     Files.writeString(
         outDir.resolve("rts.html"),
-        withSidebar(JsCompiler.htmlPageProject(null, sources), nav),
+        withSidebar(
+            JsCompiler.htmlPageProjectWithExtensions(
+                extensionsOf(Path.of("projects/elm-rts/elm.json")), null, sources),
+            nav),
         StandardCharsets.UTF_8);
   }
 
