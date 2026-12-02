@@ -783,8 +783,7 @@ public final class SiteGenerator {
     // body margin so its 100vh layout fills the viewport exactly (no page scrollbar).
     Files.writeString(
         outDir.resolve("editor.html"),
-        JsCompiler.htmlPageProjectWithExtensions(
-                extensionsOf(Path.of("projects/elm-editor/elm.json")), null, sources)
+        JsCompiler.htmlPageProjectWithExtensions(editorExtensions(), null, sources)
             .replace(
                 "</head>",
                 "<link rel=\"stylesheet\" href=\"editor.css\">"
@@ -824,12 +823,30 @@ public final class SiteGenerator {
     return true;
   }
 
-  private static pl.matsuo.elm.config.Extensions extensionsOf(Path elmJson) throws IOException {
+  /**
+   * Reads the opt-in language extensions declared in a project's {@code elm.json}, defaulting to
+   * {@link pl.matsuo.elm.config.Extensions#STANDARD} when the file is absent.
+   */
+  public static pl.matsuo.elm.config.Extensions extensionsOf(Path elmJson) {
     if (!Files.exists(elmJson)) {
       return pl.matsuo.elm.config.Extensions.STANDARD;
     }
-    return pl.matsuo.elm.pkg.ElmJson.parse(Files.readString(elmJson, StandardCharsets.UTF_8))
-        .extensions();
+    try {
+      return pl.matsuo.elm.pkg.ElmJson.parse(Files.readString(elmJson, StandardCharsets.UTF_8))
+          .extensions();
+    } catch (IOException e) {
+      throw new java.io.UncheckedIOException(e);
+    }
+  }
+
+  /** Extensions declared by {@code projects/elm-editor/elm.json} (or standard if absent). */
+  public static pl.matsuo.elm.config.Extensions editorExtensions() {
+    return extensionsOf(Path.of("projects/elm-editor/elm.json"));
+  }
+
+  /** Extensions declared by {@code projects/elm-rts/elm.json} (or standard if absent). */
+  public static pl.matsuo.elm.config.Extensions rtsExtensions() {
+    return extensionsOf(Path.of("projects/elm-rts/elm.json"));
   }
 
   private void writeRtsPage(String nav) throws IOException {
@@ -840,8 +857,7 @@ public final class SiteGenerator {
     Files.writeString(
         outDir.resolve("rts.html"),
         withSidebar(
-            JsCompiler.htmlPageProjectWithExtensions(
-                extensionsOf(Path.of("projects/elm-rts/elm.json")), null, sources),
+            JsCompiler.htmlPageProjectWithExtensions(rtsExtensions(), null, sources),
             nav),
         StandardCharsets.UTF_8);
   }

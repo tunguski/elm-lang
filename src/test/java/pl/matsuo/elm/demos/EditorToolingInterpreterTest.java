@@ -143,7 +143,9 @@ class EditorToolingInterpreterTest extends EditorInterpreterTestSupport {
   @Test
   void compilesToJavaScriptForTheBrowser() {
     // The editor is a multi-module Browser.sandbox program; the JS backend must bundle all modules.
-    String page = JsCompiler.htmlPageProject(null, moduleSources());
+    String page =
+        JsCompiler.htmlPageProjectWithExtensions(
+            pl.matsuo.elm.site.SiteGenerator.editorExtensions(), null, moduleSources());
     assertTrue(page.contains("$start"), "editor compiles to a runnable JS bundle");
   }
 
@@ -151,52 +153,9 @@ class EditorToolingInterpreterTest extends EditorInterpreterTestSupport {
    * compile to a JS bundle for the browser. Guards the UI wiring (custom event decoders, dropdown). */
   @Test
   void fullEditorAppWithAssistCompiles() {
-    String[] paths = {
-      "projects/elm-editor/src/Lang.elm",
-      "projects/elm-editor/src/Lexer.elm",
-      "projects/elm-editor/src/Parser.elm",
-      "projects/elm-editor/src/Eval/Core.elm",
-      "projects/elm-editor/src/Eval/Render.elm",
-      "projects/elm-editor/src/Eval/String.elm",
-      "projects/elm-editor/src/Eval/Char.elm",
-      "projects/elm-editor/src/Eval/Bitwise.elm",
-      "projects/elm-editor/src/Eval/Debug.elm",
-      "projects/elm-editor/src/Eval/Tuple.elm",
-      "projects/elm-editor/src/Eval/Maybe.elm",
-      "projects/elm-editor/src/Eval/Result.elm",
-      "projects/elm-editor/src/Eval/List.elm",
-      "projects/elm-editor/src/Eval/Set.elm",
-      "projects/elm-editor/src/Eval/Dict.elm",
-      "projects/elm-editor/src/Eval/Array.elm",
-      "projects/elm-editor/src/Eval/Random.elm",
-      "projects/elm-editor/src/Eval/Time.elm",
-      "projects/elm-editor/src/Eval/Http.elm",
-      "projects/elm-editor/src/Eval/File.elm",
-      "projects/elm-editor/src/Eval/Task.elm",
-      "projects/elm-editor/src/Eval/Browser.elm",
-      "projects/elm-editor/src/Eval/Encode.elm",
-      "projects/elm-editor/src/Eval/Url.elm",
-      "projects/elm-editor/src/Eval/Basics.elm",
-      "projects/elm-editor/src/Eval/Math.elm",
-      "projects/elm-editor/src/Eval/Lazy.elm",
-      "projects/elm-editor/src/Eval/Events.elm",
-      "projects/elm-editor/src/Eval/WebGL.elm",
-      "projects/elm-editor/src/Eval.elm",
-      "projects/elm-editor/src/Highlight.elm",
-      "projects/elm-editor/src/Assist.elm",
-      "projects/elm-editor/src/Share.elm",
-      "projects/elm-editor/src/Editor.elm",
-      "projects/elm-editor/src/Main.elm",
-    };
-    String[] sources = new String[paths.length];
-    for (int i = 0; i < paths.length; i++) {
-      try {
-        sources[i] = java.nio.file.Files.readString(java.nio.file.Path.of(paths[i]));
-      } catch (java.io.IOException e) {
-        throw new RuntimeException(e);
-      }
-    }
-    String page = JsCompiler.htmlPageProject(null, sources);
+    String page =
+        JsCompiler.htmlPageProjectWithExtensions(
+            pl.matsuo.elm.site.SiteGenerator.editorExtensions(), null, moduleSources());
     assertTrue(page.contains("$start"), "the full editor (with Assist + Share wiring) bundles to JS");
   }
 
@@ -214,7 +173,9 @@ class EditorToolingInterpreterTest extends EditorInterpreterTestSupport {
     } catch (java.io.IOException e) {
       throw new RuntimeException(e);
     }
-    String page = JsCompiler.htmlPageProject(null, sources);
+    String page =
+        JsCompiler.htmlPageProjectWithExtensions(
+            pl.matsuo.elm.site.SiteGenerator.editorExtensions(), null, sources);
     // The exact constructors HeadlessChromeTest dispatches via window.$app.dispatch($data('X',...)).
     // Interp/Rewind are preview-pane messages wrapped by the shell as PreviewMsg (the form drivers
     // dispatch); the inner tags must still be present in the bundle, hence both are checked.
@@ -229,7 +190,8 @@ class EditorToolingInterpreterTest extends EditorInterpreterTestSupport {
   /** Calls `Share.encodeFiles`/`Share.decodeFiles` and checks they round-trip the file set. */
   @Test
   void shareEncodesAndDecodesTheFileSet() {
-    Project share = Project.load(src("Share.elm"));
+    Project share =
+        Project.load(pl.matsuo.elm.site.SiteGenerator.editorExtensions(), src("Share.elm"));
     // files : List (String, String) with content containing separators/newlines to stress the format.
     ElmList files =
         files(

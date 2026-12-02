@@ -823,7 +823,10 @@ class HeadlessChromeTest {
         pl.matsuo.elm.site.SiteGenerator.editorAvailable(),
         "projects/elm-editor not present (separate repo github.com/tunguski/elm-editor)");
     String[] modules = pl.matsuo.elm.site.SiteGenerator.editorSources();
-    String dom = renderPage(JsCompiler.htmlPageProject(null, modules));
+    String dom =
+        renderPage(
+            JsCompiler.htmlPageProjectWithExtensions(
+                pl.matsuo.elm.site.SiteGenerator.editorExtensions(), null, modules));
     // The editor fetches its example files over HTTP at startup; rendered from a file:// page those
     // fetches don't resolve, so only the built-in starter (Buttons.elm) is present — and it runs
     // live: the file list shows Buttons.elm and the minus button / initial model render. (The HTTP
@@ -889,7 +892,10 @@ class HeadlessChromeTest {
                 + " [ WebGL.entity vert frag mesh { camera = Mat4.makePerspective 45 1.4 0.1 100 } ]");
     // EditAt carries the new source and the caret offset (the editor's textarea reports both).
     String driver = "window.$app.dispatch($data('EditAt',[\"" + program + "\",0]));";
-    String dom = renderPage(JsCompiler.htmlPageProject(driver, modules));
+    String dom =
+        renderPage(
+            JsCompiler.htmlPageProjectWithExtensions(
+                pl.matsuo.elm.site.SiteGenerator.editorExtensions(), driver, modules));
     assertTrue(dom.contains("<canvas"), "a live WebGL <canvas> is mounted: " + dom);
     // The canvas carries the requested size, proving the program's attributes flowed through.
     assertTrue(dom.contains("width=\"220\"") || dom.contains("width=220"), "canvas sized from the program");
@@ -909,7 +915,10 @@ class HeadlessChromeTest {
     String driver =
         "window.$app.dispatch(" + inc + ");window.$app.dispatch(" + inc + ");"
             + "window.$app.dispatch($data('PreviewMsg',[$data('Rewind',[0])]));";
-    String dom = renderPage(JsCompiler.htmlPageProject(driver, modules));
+    String dom =
+        renderPage(
+            JsCompiler.htmlPageProjectWithExtensions(
+                pl.matsuo.elm.site.SiteGenerator.editorExtensions(), driver, modules));
     assertTrue(dom.contains("time travel"), "the time-travel scrubber appears after steps");
     assertTrue(dom.contains("msg 0 /"), "cursor rewound to message 0");
     assertTrue(dom.contains("<div>0</div>"), "rewinding re-renders the initial model");
@@ -932,7 +941,10 @@ class HeadlessChromeTest {
     // session was restored AND its main evaluated live (the substring is never literal in the page).
     String encoded = "10,Shared.elm30,main = text (\"RESTO\" ++ \"RED\")";
     String driver = "window.$app.dispatch($data('GotHash',['" + encoded + "']));";
-    String dom = renderPage(JsCompiler.htmlPageProject(driver, modules));
+    String dom =
+        renderPage(
+            JsCompiler.htmlPageProjectWithExtensions(
+                pl.matsuo.elm.site.SiteGenerator.editorExtensions(), driver, modules));
     assertTrue(dom.contains("RESTORED"), "the restored file's main rendered live: " + dom);
   }
 
@@ -948,7 +960,10 @@ class HeadlessChromeTest {
     // gutter-specific check.
     String program = "a = 1\\nb = 2\\nmain = text (String.fromInt 42)"; // 3 lines, no quotes
     String driver = "window.$app.dispatch($data('EditAt',['" + program + "',0]));";
-    String dom = renderPage(JsCompiler.htmlPageProject(driver, modules));
+    String dom =
+        renderPage(
+            JsCompiler.htmlPageProjectWithExtensions(
+                pl.matsuo.elm.site.SiteGenerator.editorExtensions(), driver, modules));
     assertTrue(dom.contains(">1</div>"), "gutter line 1: " + dom);
     assertTrue(dom.contains(">2</div>"), "gutter line 2");
     assertTrue(dom.contains(">3</div>"), "gutter line 3");
@@ -966,7 +981,10 @@ class HeadlessChromeTest {
     // saved file, whose main concatenates "AUTO" ++ "SAVED" (the rendered "AUTOSAVED" proves it ran).
     String encoded = "9,Saved.elm31,main = text (\"AUTO\" ++ \"SAVED\")";
     String driver = "window.$app.dispatch($data('LoadedSession',[$data('Just',['" + encoded + "'])]));";
-    String dom = renderPage(JsCompiler.htmlPageProject(driver, modules));
+    String dom =
+        renderPage(
+            JsCompiler.htmlPageProjectWithExtensions(
+                pl.matsuo.elm.site.SiteGenerator.editorExtensions(), driver, modules));
     assertTrue(dom.contains("AUTOSAVED"), "the autosaved session restored and rendered live: " + dom);
   }
 
@@ -980,7 +998,10 @@ class HeadlessChromeTest {
         "projects/elm-editor not present (separate repo github.com/tunguski/elm-editor)");
     String[] modules = pl.matsuo.elm.site.SiteGenerator.editorSources();
     java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("elm-editor-http-");
-    java.nio.file.Files.writeString(dir.resolve("editor.html"), JsCompiler.htmlPageProject(null, modules));
+    java.nio.file.Files.writeString(
+        dir.resolve("editor.html"),
+        JsCompiler.htmlPageProjectWithExtensions(
+            pl.matsuo.elm.site.SiteGenerator.editorExtensions(), null, modules));
     java.nio.file.Path ex = java.nio.file.Files.createDirectories(dir.resolve("examples"));
     for (String name : new String[] {"Hello", "Shapes", "Quotes"}) {
       java.nio.file.Files.writeString(ex.resolve(name + ".elm"), resource("/elm/examples/" + name + ".elm"));

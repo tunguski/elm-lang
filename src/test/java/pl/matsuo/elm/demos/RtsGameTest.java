@@ -42,6 +42,7 @@ class RtsGameTest {
   private static final Project FRONTEND =
       AVAILABLE
           ? Project.load(
+              pl.matsuo.elm.site.SiteGenerator.rtsExtensions(),
               src("src/RTS/Model.elm"),
               src("src/RTS/Rng.elm"),
               src("src/RTS/Map.elm"),
@@ -57,6 +58,7 @@ class RtsGameTest {
   private static final Project BACKEND =
       AVAILABLE
           ? Project.load(
+              pl.matsuo.elm.site.SiteGenerator.rtsExtensions(),
               src("src/RTS/Model.elm"),
               src("backend/RTS/Backend.elm"),
               Resources.read("/elm/lib/Server.elm"))

@@ -847,7 +847,8 @@ class JsBackendTest {
     // is loaded without mounting, so we can call the (module-qualified) `Eval.eval` directly.
     String program =
         "globalThis.window = globalThis;\n"
-            + JsCompiler.declarationsScriptWithDomProject(modules)
+            + JsCompiler.declarationsScriptWithDomProject(
+                pl.matsuo.elm.site.SiteGenerator.editorExtensions(), modules)
             + "\nprocess.stdout.write(_$Eval$eval(\""
             + escaped
             + "\"));\n";
@@ -911,7 +912,8 @@ class JsBackendTest {
     String escaped = source.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n");
     String program =
         "globalThis.window = globalThis;\n"
-            + JsCompiler.declarationsScriptWithDomProject(modules)
+            + JsCompiler.declarationsScriptWithDomProject(
+                pl.matsuo.elm.site.SiteGenerator.editorExtensions(), modules)
             + "\nprocess.stdout.write(_$Eval$renderProgram(\""
             + escaped
             + "\"));\n";
@@ -1311,7 +1313,8 @@ class JsBackendTest {
     String escaped = source.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n");
     String program =
         "globalThis.window = globalThis;\n"
-            + JsCompiler.declarationsScriptWithDomProject(modules)
+            + JsCompiler.declarationsScriptWithDomProject(
+                pl.matsuo.elm.site.SiteGenerator.editorExtensions(), modules)
             + "\nvar SRC=\""
             + escaped
             + "\";\nvar files=$cons({$:'#',vs:['Main.elm',SRC]},$nil);\n"

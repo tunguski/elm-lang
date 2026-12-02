@@ -18,48 +18,9 @@ import pl.matsuo.elm.runtime.ElmTuple;
 class EditorInterpreterTestSupport {
 
   // The editor is its own project+repo (github.com/tunguski/elm-editor), checked out under
-  // projects/elm-editor. Read it from disk; skip these suites when that sibling isn't present.
-  private static final String[] MODULE_PATHS = {
-    "projects/elm-editor/src/Lang.elm",
-    "projects/elm-editor/src/Lexer.elm",
-    "projects/elm-editor/src/Parser.elm",
-    "projects/elm-editor/src/Eval/Core.elm",
-    "projects/elm-editor/src/Eval/Render.elm",
-    "projects/elm-editor/src/Eval/Playground.elm",
-    "projects/elm-editor/src/Eval/Json.elm",
-    "projects/elm-editor/src/Eval/String.elm",
-    "projects/elm-editor/src/Eval/Char.elm",
-    "projects/elm-editor/src/Eval/Bitwise.elm",
-    "projects/elm-editor/src/Eval/Debug.elm",
-    "projects/elm-editor/src/Eval/Tuple.elm",
-    "projects/elm-editor/src/Eval/Maybe.elm",
-    "projects/elm-editor/src/Eval/Result.elm",
-    "projects/elm-editor/src/Eval/List.elm",
-    "projects/elm-editor/src/Eval/Set.elm",
-    "projects/elm-editor/src/Eval/Dict.elm",
-    "projects/elm-editor/src/Eval/Array.elm",
-    "projects/elm-editor/src/Eval/Random.elm",
-    "projects/elm-editor/src/Eval/Time.elm",
-    "projects/elm-editor/src/Eval/Http.elm",
-    "projects/elm-editor/src/Eval/File.elm",
-    "projects/elm-editor/src/Eval/Task.elm",
-    "projects/elm-editor/src/Eval/Browser.elm",
-    "projects/elm-editor/src/Eval/Encode.elm",
-    "projects/elm-editor/src/Eval/Url.elm",
-    "projects/elm-editor/src/Eval/Basics.elm",
-    "projects/elm-editor/src/Eval/Math.elm",
-    "projects/elm-editor/src/Eval/Lazy.elm",
-    "projects/elm-editor/src/Eval/Events.elm",
-    "projects/elm-editor/src/Eval/WebGL.elm",
-    "projects/elm-editor/src/Eval.elm",
-    "projects/elm-editor/src/Highlight.elm",
-    "projects/elm-editor/src/Assist.elm",
-    "projects/elm-editor/src/Share.elm",
-    "projects/elm-editor/src/Main.elm",
-  };
-
-  protected static final boolean AVAILABLE =
-      java.nio.file.Files.exists(java.nio.file.Path.of(MODULE_PATHS[0]));
+  // projects/elm-editor. Read it from disk via SiteGenerator.EDITOR_MODULES so the module list
+  // never drifts; skip these suites when that sibling isn't present.
+  protected static final boolean AVAILABLE = pl.matsuo.elm.site.SiteGenerator.editorAvailable();
 
   /** Reads one editor module by file name (e.g. {@code "Share.elm"}) from projects/elm-editor/src. */
   protected static String src(String name) {
@@ -71,18 +32,17 @@ class EditorInterpreterTestSupport {
   }
 
   protected static String[] moduleSources() {
-    String[] s = new String[MODULE_PATHS.length];
-    for (int i = 0; i < MODULE_PATHS.length; i++) {
-      try {
-        s[i] = java.nio.file.Files.readString(java.nio.file.Path.of(MODULE_PATHS[i]));
-      } catch (java.io.IOException e) {
-        throw new RuntimeException(e);
-      }
+    try {
+      return pl.matsuo.elm.site.SiteGenerator.editorSources();
+    } catch (java.io.IOException e) {
+      throw new RuntimeException(e);
     }
-    return s;
   }
 
-  protected static final Project EDITOR = AVAILABLE ? Project.load(moduleSources()) : null;
+  protected static final Project EDITOR =
+      AVAILABLE
+          ? Project.load(pl.matsuo.elm.site.SiteGenerator.editorExtensions(), moduleSources())
+          : null;
 
   @org.junit.jupiter.api.BeforeEach
   void requireEditorProject() {
