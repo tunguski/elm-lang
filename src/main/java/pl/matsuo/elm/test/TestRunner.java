@@ -108,21 +108,21 @@ public final class TestRunner {
     all.add(FUZZ_LIB);
     pl.matsuo.elm.config.Extensions ext =
         opts.extensions() == null ? pl.matsuo.elm.config.Extensions.STANDARD : opts.extensions();
-    Project project;
-    if (opts.coverage()) {
-      // Track only the user test files' modules (not the bundled Test/Expect/Fuzz libraries).
-      java.util.Set<String> userModules = new java.util.HashSet<>();
-      for (String src : userSources) {
-        userModules.add(Parser.parseModule(src, ext).name());
-      }
-      project = Project.loadWithCoverage(all, userModules, ext);
-    } else {
-      project = Project.load(ext, all.toArray(new String[0]));
+    // Determine user module names without full AST parsing (just the module header line).
+    java.util.Set<String> userModuleNames = new java.util.LinkedHashSet<>();
+    for (String src : userSources) {
+      userModuleNames.add(extractModuleName(src));
     }
+    Project project =
+        opts.coverage()
+            ? Project.loadWithCoverage(all, userModuleNames, ext)
+            : Project.load(ext, all.toArray(new String[0]));
 
     List<ElmData> suites = new ArrayList<>();
-    for (String src : userSources) {
-      Module m = Parser.parseModule(src, ext);
+    java.util.Map<String, Module> loaded = project.modules();
+    for (String modName : userModuleNames) {
+      Module m = loaded.get(modName);
+      if (m == null) continue;
       for (Decl d : m.decls()) {
         if (d instanceof Decl.Value v && v.params().isEmpty()) {
           Object val;
@@ -161,6 +161,41 @@ public final class TestRunner {
     return new Result(passed, failed, skipped, report, coverageHtml);
   }
 
+  private static String extractModuleName(String src) {
+    int len = src.length();
+    int i = 0;
+    while (i < len) {
+      int nl = src.indexOf('\n', i);
+      int end = nl < 0 ? len : nl;
+      int s = i;
+      while (s < end && src.charAt(s) <= ' ') s++;
+      if (src.startsWith("module ", s)
+          || src.startsWith("port module ", s)
+          || src.startsWith("effect module ", s)) {
+        int mIdx = src.indexOf("module ", s) + 7;
+        while (mIdx < end && src.charAt(mIdx) <= ' ') mIdx++;
+        int mEnd = mIdx;
+        while (mEnd < end && (Character.isLetterOrDigit(src.charAt(mEnd)) || src.charAt(mEnd) == '.' || src.charAt(mEnd) == '_')) {
+          mEnd++;
+        }
+        if (mEnd > mIdx) return src.substring(mIdx, mEnd);
+      }
+      if (nl < 0) break;
+      i = nl + 1;
+    }
+    return "Main";
+  }
+
+  /** Shared cached daemon pool for test timeouts: reuses worker threads across unit tests instead
+   *  of spawning and tearing down a fresh OS thread per test. */
+  private static final java.util.concurrent.ExecutorService TIMEOUT_POOL =
+      java.util.concurrent.Executors.newCachedThreadPool(
+          r -> {
+            Thread thread = new Thread(r, "elm-test");
+            thread.setDaemon(true);
+            return thread;
+          });
+
   /** Fuzz runs at or above this count are evaluated in parallel (the interpreter is thread-safe for
    * the pure property evaluation; below this the thread-pool overhead isn't worth it). */
   private static final int PARALLEL_THRESHOLD = 64;
@@ -178,14 +213,7 @@ public final class TestRunner {
         throw new RuntimeException(e);
       }
     }
-    java.util.concurrent.ExecutorService ex =
-        java.util.concurrent.Executors.newSingleThreadExecutor(
-            r -> {
-              Thread thread = new Thread(r, "elm-test");
-              thread.setDaemon(true);
-              return thread;
-            });
-    java.util.concurrent.Future<T> f = ex.submit(task);
+    java.util.concurrent.Future<T> f = TIMEOUT_POOL.submit(task);
     try {
       return f.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
     } catch (TimeoutException te) {
@@ -203,8 +231,6 @@ public final class TestRunner {
     } catch (InterruptedException ie) {
       Thread.currentThread().interrupt();
       throw new RuntimeException(ie);
-    } finally {
-      ex.shutdownNow();
     }
   }
 
@@ -341,20 +367,26 @@ public final class TestRunner {
     for (int i = 0; i < seeds.length; i++) {
       seeds[i] = rng.nextInt(); // a 32-bit Elm Int the Fuzzer scrambles
     }
-    // Coverage tracking mutates shared state, so it forces sequential evaluation; otherwise large
-    // runs go in parallel.
-    boolean parallel = !opts.coverage() && seeds.length >= PARALLEL_THRESHOLD;
+    // Coverage flags are volatile booleans (lock-free, thread-safe), so parallel fuzzing works
+    // both with and without coverage, with early-abort once an earlier seed fails.
+    boolean parallel = seeds.length >= PARALLEL_THRESHOLD;
     Failure failure;
     if (parallel) {
+      java.util.concurrent.atomic.AtomicInteger firstFailIdx =
+          new java.util.concurrent.atomic.AtomicInteger(Integer.MAX_VALUE);
       java.util.concurrent.ConcurrentSkipListMap<Integer, Failure> fails =
           new java.util.concurrent.ConcurrentSkipListMap<>();
       java.util.stream.IntStream.range(0, seeds.length)
           .parallel()
           .forEach(
               i -> {
+                if (i >= firstFailIdx.get()) {
+                  return;
+                }
                 Failure f = fuzzOutcome(body, seeds[i]);
                 if (f != null) {
                   fails.put(i, f);
+                  firstFailIdx.accumulateAndGet(i, Math::min);
                 }
               });
       failure = fails.isEmpty() ? null : fails.firstEntry().getValue();

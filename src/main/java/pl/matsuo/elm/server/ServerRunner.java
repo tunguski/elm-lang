@@ -76,6 +76,10 @@ public final class ServerRunner {
     if (!DbRunner.isDbEffect(resolved)) {
       return resolved;
     }
+    // Short-circuit pure `Db.succeed` (`Done`) without acquiring a JDBC connection.
+    if (resolved instanceof pl.matsuo.elm.runtime.ElmData d && d.ctor().equals("Done")) {
+      return d.arg(0);
+    }
     if (jdbcUrl == null) {
       return DbRunner.run(resolved, null);
     }
@@ -194,16 +198,62 @@ public final class ServerRunner {
     Resp handle(HttpExchange exchange) throws IOException;
   }
 
+  private record StaticAsset(long mtimeMillis, String contentType, String etag, byte[] bytes) {}
+
+  private static final java.util.concurrent.ConcurrentHashMap<java.nio.file.Path, StaticAsset>
+      STATIC_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
+
+  private static StaticAsset readStaticAsset(java.nio.file.Path dir, String path) {
+    String rel = path.equals("/") || path.isEmpty() ? "index.html" : path.replaceFirst("^/+", "");
+    java.nio.file.Path base = dir.toAbsolutePath().normalize();
+    java.nio.file.Path file = base.resolve(rel).normalize();
+    if (!file.startsWith(base) || !java.nio.file.Files.isRegularFile(file)) {
+      return null;
+    }
+    try {
+      long mtime = java.nio.file.Files.getLastModifiedTime(file).toMillis();
+      StaticAsset cached = STATIC_CACHE.get(file);
+      if (cached != null && cached.mtimeMillis() == mtime) {
+        return cached;
+      }
+      byte[] bytes = java.nio.file.Files.readAllBytes(file);
+      String etag = "\"" + Long.toHexString(mtime) + "-" + bytes.length + "\"";
+      StaticAsset fresh = new StaticAsset(mtime, contentType(file.getFileName().toString()), etag, bytes);
+      if (STATIC_CACHE.size() > 128) STATIC_CACHE.clear();
+      STATIC_CACHE.put(file, fresh);
+      return fresh;
+    } catch (IOException e) {
+      return null;
+    }
+  }
+
   private static HttpServer serve(int port, java.nio.file.Path staticDir, Dispatcher dispatcher)
       throws IOException {
     HttpServer server = HttpServer.create(new InetSocketAddress(port), 0);
     server.createContext(
         "/",
         exchange -> {
+          if (staticDir != null) {
+            StaticAsset asset = readStaticAsset(staticDir, exchange.getRequestURI().getPath());
+            if (asset != null) {
+              String inm = exchange.getRequestHeaders().getFirst("If-None-Match");
+              exchange.getResponseHeaders().set("Content-Type", asset.contentType());
+              exchange.getResponseHeaders().set("ETag", asset.etag());
+              if (asset.etag().equals(inm)) {
+                exchange.sendResponseHeaders(304, -1);
+                exchange.close();
+                return;
+              }
+              exchange.sendResponseHeaders(200, asset.bytes().length == 0 ? -1 : asset.bytes().length);
+              try (OutputStream os = exchange.getResponseBody()) {
+                os.write(asset.bytes());
+              }
+              return;
+            }
+          }
           Resp resp;
           try {
-            Resp staticResp = staticDir == null ? null : serveStatic(staticDir, exchange.getRequestURI().getPath());
-            resp = staticResp != null ? staticResp : dispatcher.handle(exchange);
+            resp = dispatcher.handle(exchange);
           } catch (RuntimeException e) {
             resp = new Resp(500, "text/plain", "Server error: " + e.getMessage());
           }
@@ -217,7 +267,7 @@ public final class ServerRunner {
             os.write(out);
           }
         });
-    server.setExecutor(null);
+    server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
     server.start();
     return server;
   }

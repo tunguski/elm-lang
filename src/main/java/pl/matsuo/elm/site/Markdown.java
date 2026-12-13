@@ -22,6 +22,10 @@ public final class Markdown {
   private static final Pattern HEADING = Pattern.compile("^(#{1,6})\\s+(.*)$");
   // A list item: optional indent, then a `-`/`*` bullet or an `N.` ordered marker, then the content.
   private static final Pattern ITEM = Pattern.compile("^(\\s*)([-*]|\\d+\\.)\\s+(.*)$");
+  private static final Pattern HR = Pattern.compile("[-*_]{3,}");
+  private static final Pattern TABLE_SEP = Pattern.compile("\\|?[\\s:|-]+\\|?");
+  private static final Pattern SLUG_STRIP = Pattern.compile("[^a-z0-9\\s-]");
+  private static final Pattern SLUG_SPACES = Pattern.compile("\\s+");
 
   /** Renders Markdown {@code md} to an HTML fragment (no <html>/<body> wrapper). */
   public static String toHtml(String md) {
@@ -47,7 +51,7 @@ public final class Markdown {
         i++;
         continue;
       }
-      if (t.matches("[-*_]{3,}")) {
+      if (t.length() >= 3 && HR.matcher(t).matches()) {
         flushPara(out, para);
         out.append("<hr>\n");
         i++;
@@ -69,7 +73,7 @@ public final class Markdown {
         i++;
         continue;
       }
-      if (t.startsWith("|") && i + 1 < lines.length && lines[i + 1].strip().matches("\\|?[\\s:|-]+\\|?")) {
+      if (t.startsWith("|") && i + 1 < lines.length && TABLE_SEP.matcher(lines[i + 1].strip()).matches()) {
         flushPara(out, para);
         i = table(out, lines, i) + 1; // consumes the table rows
         continue;
@@ -134,12 +138,12 @@ public final class Markdown {
     Matcher first = ITEM.matcher(lines[start]);
     first.matches();
     int baseIndent = first.group(1).length();
-    boolean ordered = first.group(2).matches("\\d+\\.");
+    boolean ordered = Character.isDigit(first.group(2).charAt(0));
     out.append(ordered ? "<ol>\n" : "<ul>\n");
     int i = start;
     while (i < lines.length) {
       Matcher m = ITEM.matcher(lines[i]);
-      if (!m.matches() || m.group(1).length() != baseIndent || m.group(2).matches("\\d+\\.") != ordered) {
+      if (!m.matches() || m.group(1).length() != baseIndent || Character.isDigit(m.group(2).charAt(0)) != ordered) {
         break;
       }
       int contentIndent = m.start(3); // column where the item's content begins
@@ -276,11 +280,10 @@ public final class Markdown {
   }
 
   private static String slugify(String heading) {
-    String stripped = heading.replaceAll("`([^`]+)`", "$1").replaceAll("\\*\\*([^*]+)\\*\\*", "$1");
-    return stripped.toLowerCase()
-        .replaceAll("[^a-z0-9\\s-]", "")
-        .trim()
-        .replaceAll("\\s+", "-");
+    String stripped = CODE.matcher(heading).replaceAll("$1");
+    stripped = BOLD.matcher(stripped).replaceAll("$1");
+    stripped = SLUG_STRIP.matcher(stripped.toLowerCase()).replaceAll("").trim();
+    return SLUG_SPACES.matcher(stripped).replaceAll("-");
   }
 
   private static String escape(String s) {

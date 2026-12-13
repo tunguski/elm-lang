@@ -525,7 +525,7 @@ final class Format implements Callable<Integer> {
           if (check && !out.equals(original)) {
             System.out.println(p + " is not formatted");
             unformatted++;
-          } else if (write) {
+          } else if (write && !out.equals(original)) {
             Files.writeString(p, out);
           }
           n++;
@@ -547,7 +547,9 @@ final class Format implements Callable<Integer> {
           return formatted ? 0 : 1;
         }
         if (write) {
-          Files.writeString(path, out);
+          if (!out.equals(original)) {
+            Files.writeString(path, out);
+          }
           System.out.println("Formatted " + path);
         } else {
           System.out.print(out);

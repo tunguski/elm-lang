@@ -274,42 +274,99 @@ public final class SiteGenerator {
                 .replace("__NAV__", nav));
   }
 
+  private static final java.util.regex.Pattern REPO_LINK_PAT =
+      java.util.regex.Pattern.compile("\\]\\(\\.\\./([^)]+)\\)");
+  private static final java.util.regex.Pattern MD_LINK_PAT =
+      java.util.regex.Pattern.compile("\\]\\((?!https?://)([^)#]+?)\\.md(#[^)]*)?\\)");
+  private static final java.util.regex.Pattern ASSET_URL_PAT =
+      java.util.regex.Pattern.compile("https?://[\\w./-]+\\.(?:jpg|jpeg|png|gif)");
+
+  private java.net.http.HttpClient httpClient;
+
+  private synchronized java.net.http.HttpClient sharedHttpClient() {
+    if (httpClient == null) {
+      httpClient =
+          java.net.http.HttpClient.newBuilder()
+              .connectTimeout(java.time.Duration.ofSeconds(10))
+              .followRedirects(java.net.http.HttpClient.Redirect.NORMAL)
+              .build();
+    }
+    return httpClient;
+  }
+
   private void run() throws IOException {
     Files.createDirectories(outDir.resolve("demos"));
-    List<Built> built = new ArrayList<>();
-    for (Example ex : EXAMPLES) {
-      built.add(buildExample(ex));
+    int threads = Math.max(2, Math.min(8, Runtime.getRuntime().availableProcessors()));
+    java.util.concurrent.ExecutorService pool =
+        java.util.concurrent.Executors.newFixedThreadPool(threads);
+    try {
+      // Build all examples in parallel while rendering doc pages concurrently.
+      List<java.util.concurrent.Future<Built>> exFutures = new ArrayList<>(EXAMPLES.size());
+      for (Example ex : EXAMPLES) {
+        exFutures.add(pool.submit(() -> buildExample(ex)));
+      }
+      java.util.concurrent.Future<List<DocPage>> docsFuture = pool.submit(this::writeDocPages);
+      boolean rts = rtsAvailable();
+      boolean editor = editorAvailable();
+      List<DocPage> docs = awaitFuture(docsFuture);
+      String nav = navHtml(docs, rts, editor);
+      writeNavAssets(nav);
+
+      // Build heavy sub-pages (backends, playground, TodoMVC, Editor, RTS) in parallel.
+      List<java.util.concurrent.Future<?>> pageFutures = new ArrayList<>();
+      pageFutures.add(pool.submit(() -> { writeBackendsPage(nav); return null; }));
+      pageFutures.add(pool.submit(() -> { writePlaygroundPage(nav); return null; }));
+      pageFutures.add(pool.submit(() -> { writeExampleSources(); return null; }));
+      pageFutures.add(pool.submit(() -> { writeTodoMvcPage(nav); return null; }));
+      if (editor) {
+        pageFutures.add(pool.submit(() -> { writeEditorPage(nav); return null; }));
+      }
+      if (rts) {
+        pageFutures.add(pool.submit(() -> { writeRtsPage(nav); return null; }));
+      }
+      List<Built> built = new ArrayList<>(EXAMPLES.size());
+      for (java.util.concurrent.Future<Built> f : exFutures) {
+        built.add(awaitFuture(f));
+      }
+      for (java.util.concurrent.Future<?> f : pageFutures) {
+        awaitFuture(f);
+      }
+
+      // The gallery's HTML is rendered by the Elm generator from the manifest; its stylesheets and
+      // client script are static resource files we copy in (the Elm side only links them).
+      copyStaticAssets();
+      writeManifest(built, docs, rts, editor);
+      renderGalleryIndex(outDir);
+      // GitHub Pages: skip Jekyll so files/dirs are served verbatim.
+      Files.writeString(outDir.resolve(".nojekyll"), "", StandardCharsets.UTF_8);
+      System.out.println("Site written to " + outDir.toAbsolutePath());
+      for (Built b : built) {
+        System.out.printf("  %-16s %-22s %s%n", b.example.slug(), b.method.label, b.note);
+      }
+      for (DocPage d : docs) {
+        System.out.printf("  %-16s %s%n", d.slug() + ".html", d.title());
+      }
+    } finally {
+      pool.shutdownNow();
+      if (httpClient != null) {
+        httpClient.close();
+        httpClient = null;
+      }
     }
-    // Render the Markdown docs (body artifacts) and learn whether the RTS demo is present first, so
-    // the shared sidebar — written once as nav.html and embedded by every sub-page — can list them.
-    List<DocPage> docs = writeDocPages();
-    boolean rts = rtsAvailable();
-    boolean editor = editorAvailable();
-    String nav = navHtml(docs, rts, editor);
-    writeNavAssets(nav);
-    writeBackendsPage(nav);
-    writePlaygroundPage(nav);
-    writeExampleSources();
-    writeTodoMvcPage(nav);
-    if (editor) {
-      writeEditorPage(nav);
-    }
-    if (rts) {
-      writeRtsPage(nav);
-    }
-    // The gallery's HTML is rendered by the Elm generator from the manifest; its stylesheets and
-    // client script are static resource files we copy in (the Elm side only links them).
-    copyStaticAssets();
-    writeManifest(built, docs, rts, editor);
-    renderGalleryIndex(outDir);
-    // GitHub Pages: skip Jekyll so files/dirs are served verbatim.
-    Files.writeString(outDir.resolve(".nojekyll"), "", StandardCharsets.UTF_8);
-    System.out.println("Site written to " + outDir.toAbsolutePath());
-    for (Built b : built) {
-      System.out.printf("  %-16s %-22s %s%n", b.example.slug(), b.method.label, b.note);
-    }
-    for (DocPage d : docs) {
-      System.out.printf("  %-16s %s%n", d.slug() + ".html", d.title());
+  }
+
+  private static <T> T awaitFuture(java.util.concurrent.Future<T> f) throws IOException {
+    try {
+      return f.get();
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IOException("site generation interrupted", e);
+    } catch (java.util.concurrent.ExecutionException e) {
+      Throwable cause = e.getCause();
+      if (cause instanceof IOException io) throw io;
+      if (cause instanceof RuntimeException re) throw re;
+      if (cause instanceof Error err) throw err;
+      throw new IOException("site generation failed", cause);
     }
   }
 
@@ -429,8 +486,8 @@ public final class SiteGenerator {
    */
   private static String rewriteDocLinks(String md) {
     String repo = "https://github.com/tunguski/elm-lang/blob/master/";
-    return md.replaceAll("\\]\\(\\.\\./([^)]+)\\)", "](" + repo + "$1)")
-        .replaceAll("\\]\\((?!https?://)([^)#]+?)\\.md(#[^)]*)?\\)", "]($1.html$2)");
+    String step1 = REPO_LINK_PAT.matcher(md).replaceAll("](" + repo + "$1)");
+    return MD_LINK_PAT.matcher(step1).replaceAll("]($1.html$2)");
   }
 
   private Built buildExample(Example ex) throws IOException {
@@ -473,9 +530,7 @@ public final class SiteGenerator {
    * URL that can't be fetched keeps its original (remote) reference.
    */
   private String localizeAssets(String html) {
-    java.util.regex.Matcher m =
-        java.util.regex.Pattern.compile("https?://[\\w./-]+\\.(?:jpg|jpeg|png|gif)")
-            .matcher(html);
+    java.util.regex.Matcher m = ASSET_URL_PAT.matcher(html);
     java.util.Set<String> urls = new java.util.LinkedHashSet<>();
     while (m.find()) {
       urls.add(m.group());
@@ -497,17 +552,13 @@ public final class SiteGenerator {
         return true;
       }
       Files.createDirectories(dest.getParent());
-      java.net.http.HttpClient client =
-          java.net.http.HttpClient.newBuilder()
-              .connectTimeout(java.time.Duration.ofSeconds(10))
-              .followRedirects(java.net.http.HttpClient.Redirect.NORMAL)
-              .build();
       java.net.http.HttpResponse<byte[]> resp =
-          client.send(
-              java.net.http.HttpRequest.newBuilder(java.net.URI.create(url))
-                  .timeout(java.time.Duration.ofSeconds(20))
-                  .build(),
-              java.net.http.HttpResponse.BodyHandlers.ofByteArray());
+          sharedHttpClient()
+              .send(
+                  java.net.http.HttpRequest.newBuilder(java.net.URI.create(url))
+                      .timeout(java.time.Duration.ofSeconds(20))
+                      .build(),
+                  java.net.http.HttpResponse.BodyHandlers.ofByteArray());
       if (resp.statusCode() == 200) {
         Files.write(dest, resp.body());
         return true;
@@ -620,10 +671,11 @@ public final class SiteGenerator {
   private void writeBackendsPage(String nav) throws IOException {
     StringBuilder src = new StringBuilder();
     StringBuilder rows = new StringBuilder();
+    Interpreter interp = Interpreter.empty();
     for (int i = 0; i < BACKEND_SNIPPETS.size(); i++) {
       String snip = BACKEND_SNIPPETS.get(i);
       src.append("f").append(i).append(" = ").append(snip).append("\n");
-      Object value = Interpreter.eval(snip);
+      Object value = interp.evalExpr(snip);
       String expected = Show.plain(value);
       rows.append("<tr data-expected=\"")
           .append(escape(expected))

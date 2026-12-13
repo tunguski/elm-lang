@@ -92,12 +92,13 @@ public final class Bundler {
       writeEntry(jos, seen, "META-INF/elm/mode", mode.getBytes(StandardCharsets.UTF_8));
       writeEntry(
           jos, seen, "META-INF/elm/port", Integer.toString(port).getBytes(StandardCharsets.UTF_8));
+      byte[] buf = new byte[32768];
       for (String cp : classpath) {
         Path entry = Path.of(cp);
         if (Files.isDirectory(entry)) {
-          mergeDir(jos, seen, entry);
+          mergeDir(jos, seen, entry, buf);
         } else if (Files.isRegularFile(entry)) {
-          mergeJar(jos, seen, entry);
+          mergeJar(jos, seen, entry, buf);
         }
       }
     }
@@ -187,26 +188,44 @@ public final class Bundler {
     jos.closeEntry();
   }
 
-  private static void mergeDir(JarOutputStream jos, Set<String> seen, Path root) throws IOException {
+  private static void streamEntry(
+      JarOutputStream jos, Set<String> seen, String name, java.io.InputStream in, byte[] buf)
+      throws IOException {
+    if (!seen.add(name)) {
+      return;
+    }
+    jos.putNextEntry(new JarEntry(name));
+    int n;
+    while ((n = in.read(buf)) != -1) {
+      jos.write(buf, 0, n);
+    }
+    jos.closeEntry();
+  }
+
+  private static void mergeDir(JarOutputStream jos, Set<String> seen, Path root, byte[] buf)
+      throws IOException {
     try (var paths = Files.walk(root)) {
       for (Path p : paths.filter(Files::isRegularFile).toList()) {
         String name = root.relativize(p).toString().replace('\\', '/');
         if (skip(name)) {
           continue;
         }
-        writeEntry(jos, seen, name, Files.readAllBytes(p));
+        try (var in = Files.newInputStream(p)) {
+          streamEntry(jos, seen, name, in, buf);
+        }
       }
     }
   }
 
-  private static void mergeJar(JarOutputStream jos, Set<String> seen, Path jar) throws IOException {
-    try (JarInputStream jis = new JarInputStream(Files.newInputStream(jar))) {
+  private static void mergeJar(JarOutputStream jos, Set<String> seen, Path jar, byte[] buf)
+      throws IOException {
+    try (JarInputStream jis = new JarInputStream(new java.io.BufferedInputStream(Files.newInputStream(jar), 32768))) {
       JarEntry e;
       while ((e = jis.getNextJarEntry()) != null) {
         if (e.isDirectory() || skip(e.getName())) {
           continue;
         }
-        writeEntry(jos, seen, e.getName(), jis.readAllBytes());
+        streamEntry(jos, seen, e.getName(), jis, buf);
       }
     }
   }

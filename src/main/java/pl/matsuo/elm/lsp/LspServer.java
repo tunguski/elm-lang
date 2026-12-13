@@ -51,31 +51,155 @@ public final class LspServer {
   public record Location(String uri, int line, int character) {}
 
   private final Map<String, String> docs = new LinkedHashMap<>();
+  private final Map<Path, String> pathToUri = new java.util.HashMap<>();
+
+  private static final java.util.concurrent.ConcurrentHashMap<String, String> STDLIB_TYPES =
+      new java.util.concurrent.ConcurrentHashMap<>();
+  private static final java.util.regex.Pattern EXTRACT_ALIAS_PAT =
+      java.util.regex.Pattern.compile("^([a-z][A-Za-z0-9_]*)\\s*:");
+  private static final java.util.regex.Pattern UNKNOWN_NAME_PAT =
+      java.util.regex.Pattern.compile("^Unknown name: ([a-z][A-Za-z0-9_]*)\\b");
+  private static final java.util.regex.Pattern MISSING_IMPORT_PAT =
+      java.util.regex.Pattern.compile("(?<![\\w.])([A-Z][A-Za-z0-9_]*(?:\\.[A-Z][A-Za-z0-9_]*)*)\\.[a-z]");
+  private static final java.util.Set<String> IGNORED_DIRS =
+      java.util.Set.of(".git", "target", "node_modules", "elm-stuff", "build", "dist");
+
+  private static String stdlibType(String name) {
+    String cached = STDLIB_TYPES.get(name);
+    if (cached != null) return cached.isEmpty() ? null : cached;
+    var scheme = pl.matsuo.elm.types.Signatures.globals().get(name);
+    String rendered = scheme == null ? "" : pl.matsuo.elm.types.Types.show(scheme.body());
+    STDLIB_TYPES.put(name, rendered);
+    return rendered.isEmpty() ? null : rendered;
+  }
+
+  /** Lazily-populated per-document analysis cache (tokens, AST, inferred types, diagnostics). */
+  private static final class DocSnapshot {
+    final String source;
+    List<pl.matsuo.elm.lexer.Token> tokens;
+    boolean tokensDone;
+    Map<String, Integer> tokenCounts;
+    Module module;
+    boolean moduleDone;
+    Map<String, String> localTypes;
+    boolean typesDone;
+    List<Diagnostic> diagnostics;
+    String[] lines;
+
+    DocSnapshot(String source) {
+      this.source = source;
+    }
+
+    String[] lines() {
+      if (lines == null) lines = source.split("\n", -1);
+      return lines;
+    }
+
+    List<pl.matsuo.elm.lexer.Token> tokens() {
+      if (!tokensDone) {
+        tokensDone = true;
+        try {
+          tokens = pl.matsuo.elm.lexer.Lexer.tokenize(source);
+        } catch (RuntimeException e) {
+          tokens = List.of();
+        }
+      }
+      return tokens;
+    }
+
+    Map<String, Integer> tokenCounts() {
+      if (tokenCounts == null) {
+        List<pl.matsuo.elm.lexer.Token> toks = tokens();
+        Map<String, Integer> counts = new java.util.HashMap<>(toks.size());
+        for (pl.matsuo.elm.lexer.Token t : toks) {
+          if (t.is(pl.matsuo.elm.lexer.TokenType.LOWER)
+              || t.is(pl.matsuo.elm.lexer.TokenType.UPPER)) {
+            counts.merge(t.text(), 1, Integer::sum);
+          }
+        }
+        tokenCounts = counts;
+      }
+      return tokenCounts;
+    }
+
+    Module module() {
+      if (!moduleDone) {
+        moduleDone = true;
+        try {
+          module = Parser.parseModule(source);
+        } catch (RuntimeException e) {
+          module = null;
+        }
+      }
+      return module;
+    }
+
+    Map<String, String> localTypes() {
+      if (!typesDone) {
+        typesDone = true;
+        try {
+          localTypes = TypeChecker.checkModule(source);
+        } catch (RuntimeException e) {
+          localTypes = Map.of();
+        }
+      }
+      return localTypes;
+    }
+  }
+
+  private final LinkedHashMap<String, DocSnapshot> snapCache =
+      new LinkedHashMap<>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, DocSnapshot> eldest) {
+          return size() > 16;
+        }
+      };
+
+  private DocSnapshot snapshot(String source) {
+    DocSnapshot s = snapCache.get(source);
+    if (s == null) {
+      s = new DocSnapshot(source);
+      snapCache.put(source, s);
+    }
+    return s;
+  }
 
   // --- core analysis (pure, unit-tested directly) ------------------------
 
   /** Parse + type-check the source, returning located diagnostics (empty if it's clean). */
   public List<Diagnostic> diagnose(String source) {
+    DocSnapshot snap = snapshot(source);
+    if (snap.diagnostics != null) {
+      return snap.diagnostics;
+    }
     List<Diagnostic> out = new ArrayList<>();
     Module module;
     try {
       module = Parser.parseModule(source);
+      snap.module = module;
+      snap.moduleDone = true;
     } catch (pl.matsuo.elm.error.ElmSyntaxErrors errs) {
       // Multi-error recovery: surface one diagnostic per independent syntax error.
       for (ElmSyntaxError e : errs.errors) {
         out.add(at(e.position(), e.getMessage()));
       }
+      snap.diagnostics = out;
       return out;
     } catch (ElmSyntaxError e) {
       out.add(at(e.position(), e.getMessage()));
+      snap.diagnostics = out;
       return out;
     } catch (RuntimeException e) {
       out.add(new Diagnostic(0, 0, 1, e.getMessage()));
+      snap.diagnostics = out;
       return out;
     }
     try {
-      TypeChecker.checkModule(source);
+      snap.localTypes = TypeChecker.checkModule(source);
+      snap.typesDone = true;
     } catch (pl.matsuo.elm.error.ElmTypeErrors errs) {
+      snap.localTypes = Map.of();
+      snap.typesDone = true;
       // Multi-error recovery: surface one diagnostic per independent type error.
       for (ElmTypeError e : errs.errors) {
         if (e.position != null) {
@@ -85,6 +209,8 @@ public final class LspServer {
         }
       }
     } catch (ElmTypeError e) {
+      snap.localTypes = Map.of();
+      snap.typesDone = true;
       if (e.position != null) {
         out.add(at(e.position, e.rawMessage() + (e.hint != null ? " — " + e.hint : "")));
       } else {
@@ -97,6 +223,7 @@ public final class LspServer {
     out.addAll(unusedBindingWarnings(module));
     // Non-exhaustive `case` is reported by the type checker above (as an error, matching Elm), so it
     // needs no separate warning here.
+    snap.diagnostics = out;
     return out;
   }
 
@@ -587,16 +714,11 @@ public final class LspServer {
   /** The type of {@code name} as rendered text: a module-local inferred type, else a stdlib
    *  signature. Used for completion detail, signature help and inlay hints. */
   public Optional<String> typeOf(String source, String name) {
-    try {
-      String local = TypeChecker.checkModule(source).get(name);
-      if (local != null) {
-        return Optional.of(local);
-      }
-    } catch (RuntimeException ignored) {
-      // fall back to the stdlib signatures even when the document doesn't type-check
+    String local = snapshot(source).localTypes().get(name);
+    if (local != null) {
+      return Optional.of(local);
     }
-    var scheme = pl.matsuo.elm.types.Signatures.globals().get(name);
-    return scheme == null ? Optional.empty() : Optional.of(pl.matsuo.elm.types.Types.show(scheme.body()));
+    return Optional.ofNullable(stdlibType(name));
   }
 
   /** An inlay hint: a 0-based position and the text to show there (e.g. {@code ": Int -> Int"}). */
@@ -609,12 +731,13 @@ public final class LspServer {
    */
   public List<InlayHint> inlayHints(String source) {
     List<InlayHint> out = new ArrayList<>();
-    Module module;
-    Map<String, String> types;
-    try {
-      module = Parser.parseModule(source);
-      types = TypeChecker.checkModule(source);
-    } catch (RuntimeException e) {
+    DocSnapshot snap = snapshot(source);
+    Module module = snap.module();
+    if (module == null) {
+      return out;
+    }
+    Map<String, String> types = snap.localTypes();
+    if (types.isEmpty()) {
       return out;
     }
     for (Decl d : module.decls()) {
@@ -713,10 +836,8 @@ public final class LspServer {
    */
   public List<CodeAction> codeActions(String source, int line0) {
     List<CodeAction> out = new ArrayList<>();
-    Module module;
-    try {
-      module = Parser.parseModule(source);
-    } catch (RuntimeException e) {
+    Module module = snapshot(source).module();
+    if (module == null) {
       return out;
     }
     addTypeAnnotationAction(source, module, line0, out);
@@ -736,13 +857,12 @@ public final class LspServer {
    * type alias} named after the value (capitalised) and rewrites the annotation to use it.
    */
   private void extractTypeAliasAction(String source, Module module, int line0, List<CodeAction> out) {
-    String[] lines = source.split("\n", -1);
+    String[] lines = snapshot(source).lines();
     if (line0 < 0 || line0 >= lines.length) {
       return;
     }
     String line = lines[line0];
-    java.util.regex.Matcher m =
-        java.util.regex.Pattern.compile("^([a-z][A-Za-z0-9_]*)\\s*:").matcher(line);
+    java.util.regex.Matcher m = EXTRACT_ALIAS_PAT.matcher(line);
     if (!m.find()) {
       return;
     }
@@ -786,15 +906,13 @@ public final class LspServer {
    * module so you can fill it in.
    */
   private void createMissingDefinitionAction(String source, int line0, List<CodeAction> out) {
-    String[] lines = source.split("\n", -1);
+    String[] lines = snapshot(source).lines();
     java.util.Set<String> offered = new java.util.HashSet<>();
     for (Diagnostic d : diagnose(source)) {
       if (d.line() != line0 || !d.message().startsWith("Unknown name: ")) {
         continue;
       }
-      java.util.regex.Matcher m =
-          java.util.regex.Pattern.compile("^Unknown name: ([a-z][A-Za-z0-9_]*)\\b")
-              .matcher(d.message());
+      java.util.regex.Matcher m = UNKNOWN_NAME_PAT.matcher(d.message());
       if (m.find() && offered.add(m.group(1))) {
         String name = m.group(1);
         String stub = "\n\n" + name + " =\n    Debug.todo \"TODO: implement " + name + "\"\n";
@@ -923,15 +1041,15 @@ public final class LspServer {
   /** One lens per top-level definition, showing how many times it is referenced in the document. */
   public List<CodeLens> codeLenses(String source) {
     List<CodeLens> out = new ArrayList<>();
-    Module module;
-    try {
-      module = Parser.parseModule(source);
-    } catch (RuntimeException e) {
+    DocSnapshot snap = snapshot(source);
+    Module module = snap.module();
+    if (module == null) {
       return out;
     }
+    Map<String, Integer> counts = snap.tokenCounts();
     for (Decl d : module.decls()) {
       if (d instanceof Decl.Value v) {
-        int uses = Math.max(0, occurrences(source, v.name()).size() - 1); // minus the definition
+        int uses = Math.max(0, counts.getOrDefault(v.name(), 0) - 1); // minus the definition
         out.add(
             new CodeLens(
                 Math.max(0, v.pos().line() - 1),
@@ -955,7 +1073,7 @@ public final class LspServer {
 
   /** "import M" when the cursor line refers to a qualified `M.name` whose module isn't imported. */
   private void addMissingImportAction(String source, Module module, int line0, List<CodeAction> out) {
-    String[] lines = source.split("\n", -1);
+    String[] lines = snapshot(source).lines();
     if (line0 < 0 || line0 >= lines.length) {
       return;
     }
@@ -966,9 +1084,7 @@ public final class LspServer {
       imp.alias().ifPresent(imported::add);
       lastImportLine = Math.max(lastImportLine, imp.pos().line() - 1);
     }
-    java.util.regex.Matcher m =
-        java.util.regex.Pattern.compile("(?<![\\w.])([A-Z][A-Za-z0-9_]*(?:\\.[A-Z][A-Za-z0-9_]*)*)\\.[a-z]")
-            .matcher(lines[line0]);
+    java.util.regex.Matcher m = MISSING_IMPORT_PAT.matcher(lines[line0]);
     java.util.Set<String> offered = new java.util.HashSet<>();
     while (m.find()) {
       String mod = m.group(1);
@@ -980,10 +1096,8 @@ public final class LspServer {
   }
 
   private void addTypeAnnotationAction(String source, Module module, int line0, List<CodeAction> out) {
-    Map<String, String> types;
-    try {
-      types = TypeChecker.checkModule(source);
-    } catch (RuntimeException e) {
+    Map<String, String> types = snapshot(source).localTypes();
+    if (types.isEmpty()) {
       return;
     }
     for (Decl d : module.decls()) {
@@ -1166,13 +1280,7 @@ public final class LspServer {
     if (name.isEmpty()) {
       return out;
     }
-    List<pl.matsuo.elm.lexer.Token> tokens;
-    try {
-      tokens = pl.matsuo.elm.lexer.Lexer.tokenize(source);
-    } catch (RuntimeException e) {
-      return out;
-    }
-    for (pl.matsuo.elm.lexer.Token t : tokens) {
+    for (pl.matsuo.elm.lexer.Token t : snapshot(source).tokens()) {
       if (name.equals(t.text())
           && (t.is(pl.matsuo.elm.lexer.TokenType.LOWER)
               || t.is(pl.matsuo.elm.lexer.TokenType.UPPER))) {
@@ -1870,8 +1978,10 @@ public final class LspServer {
 
   /** Runs the server loop, reading LSP messages from {@code in} and writing replies to {@code out}. */
   public void serve(InputStream in, OutputStream out) throws IOException {
+    InputStream buffered =
+        in instanceof java.io.BufferedInputStream ? in : new java.io.BufferedInputStream(in, 8192);
     while (true) {
-      Map<String, Object> msg = readMessage(in);
+      Map<String, Object> msg = readMessage(buffered);
       if (msg == null) {
         return; // stream closed
       }
@@ -1959,6 +2069,7 @@ public final class LspServer {
         String uri = (String) td.get("uri");
         String src = docs.getOrDefault(uri, "");
         java.util.Set<String> local = localNames(src);
+        Map<String, String> localTypes = snapshot(src).localTypes();
         List<String> labels;
         if (params.get("position") instanceof Map<?, ?> pos
             && pos.get("line") instanceof Number ln
@@ -1967,13 +2078,15 @@ public final class LspServer {
         } else {
           labels = complete(src);
         }
-        List<Object> items = new ArrayList<>();
+        List<Object> items = new ArrayList<>(labels.size());
         for (String name : labels) {
           Map<String, Object> item = new LinkedHashMap<>();
           item.put("label", name);
           // Uppercase first letter -> a constructor/type (kind 4/7); else a function (kind 3).
           item.put("kind", !name.isEmpty() && Character.isUpperCase(name.charAt(0)) ? 4L : 3L);
-          typeOf(src, name).ifPresent(t -> item.put("detail", name + " : " + t));
+          String t = localTypes.get(name);
+          if (t == null) t = stdlibType(name);
+          if (t != null) item.put("detail", name + " : " + t);
           // Sort the module's own names ahead of the stdlib.
           item.put("sortText", (local.contains(name) ? "0" : "1") + name);
           items.add(item);
@@ -2399,19 +2512,36 @@ public final class LspServer {
       if (!Files.isDirectory(dir)) {
         continue;
       }
-      try (Stream<Path> walk = Files.walk(dir)) {
-        walk.filter(p -> p.toString().endsWith(".elm") && Files.isRegularFile(p))
-            .forEach(
-                p -> {
+      try {
+        Files.walkFileTree(
+            dir,
+            new java.nio.file.SimpleFileVisitor<>() {
+              @Override
+              public java.nio.file.FileVisitResult preVisitDirectory(
+                  Path d, java.nio.file.attribute.BasicFileAttributes attrs) {
+                Path fn = d.getFileName();
+                if (!d.equals(dir) && fn != null && IGNORED_DIRS.contains(fn.toString())) {
+                  return java.nio.file.FileVisitResult.SKIP_SUBTREE;
+                }
+                return java.nio.file.FileVisitResult.CONTINUE;
+              }
+
+              @Override
+              public java.nio.file.FileVisitResult visitFile(
+                  Path p, java.nio.file.attribute.BasicFileAttributes attrs) {
+                if (p.toString().endsWith(".elm")) {
                   String uri = p.toUri().toString();
                   if (!docs.containsKey(uri)) {
                     try {
-                      docs.put(uri, Files.readString(p, StandardCharsets.UTF_8));
+                      putDoc(uri, Files.readString(p, StandardCharsets.UTF_8));
                     } catch (IOException ignored) {
                       // skip files we can't read
                     }
                   }
-                });
+                }
+                return java.nio.file.FileVisitResult.CONTINUE;
+              }
+            });
       } catch (IOException ignored) {
         // skip roots we can't walk
       }
@@ -2456,12 +2586,10 @@ public final class LspServer {
   private void putDoc(String uri, String source) {
     Path target = pathOf(uri);
     if (target != null) {
-      docs.keySet()
-          .removeIf(
-              existing -> {
-                Path p = pathOf(existing);
-                return p != null && !existing.equals(uri) && p.equals(target);
-              });
+      String prev = pathToUri.put(target, uri);
+      if (prev != null && !prev.equals(uri)) {
+        docs.remove(prev);
+      }
     }
     docs.put(uri, source);
   }
@@ -2579,18 +2707,30 @@ public final class LspServer {
   @SuppressWarnings("unchecked")
   static Map<String, Object> readMessage(InputStream in) throws IOException {
     int length = -1;
-    StringBuilder header = new StringBuilder();
-    int c;
+    StringBuilder header = new StringBuilder(64);
+    int b0 = 0, b1 = 0, b2 = 0, c;
     while ((c = in.read()) != -1) {
       header.append((char) c);
-      if (header.toString().endsWith("\r\n\r\n")) {
-        for (String h : header.toString().split("\r\n")) {
-          if (h.toLowerCase().startsWith("content-length:")) {
-            length = Integer.parseInt(h.substring(h.indexOf(':') + 1).trim());
+      if (b0 == '\r' && b1 == '\n' && b2 == '\r' && c == '\n') {
+        int start = 0;
+        int end = header.length() - 4;
+        while (start < end) {
+          int nl = header.indexOf("\r\n", start);
+          int lineEnd = nl < 0 ? end : nl;
+          int colon = header.indexOf(":", start);
+          if (colon > start && colon < lineEnd) {
+            if (header.substring(start, colon).equalsIgnoreCase("content-length")) {
+              length = Integer.parseInt(header.substring(colon + 1, lineEnd).trim());
+            }
           }
+          if (nl < 0) break;
+          start = nl + 2;
         }
         break;
       }
+      b0 = b1;
+      b1 = b2;
+      b2 = c;
     }
     if (length < 0) {
       return null;

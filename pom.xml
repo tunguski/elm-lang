@@ -30,11 +30,14 @@
              generated nodes. The `C` suffix scales with the machine, so small CI runners stay at
              1-2 forks. Independent classes only: server tests bind ephemeral ports and DB tests use
              unique in-memory databases, so parallelism here is contention, not a correctness risk. -->
-        <test.forkCount>0.25C</test.forkCount>
+        <test.forkCount>0.5C</test.forkCount>
         <!-- Within-class method-level concurrency (for @Execution(CONCURRENT) classes). On by
              default for the fast suite; the `full` profile turns it off to keep the heavier run
              within memory. -->
         <test.parallel>true</test.parallel>
+        <!-- Skip Truffle background JIT compilation in the fast inner-loop test suite (cuts
+             cold-start overhead and memory); `-Pfull` clears this so benchmarks run JIT-compiled. -->
+        <test.truffleFlags>-Dpolyglot.engine.Compilation=false -Dpolyglot.engine.WarnInterpreterOnly=false</test.truffleFlags>
     </properties>
 
     <dependencies>
@@ -119,7 +122,7 @@
                          overflow on CI's smaller default Linux stack. @{jacocoArgLine} is empty
                          unless the coverage profile is active (late-bound so JaCoCo's
                          prepare-agent, which runs after POM interpolation, can fill it in). -->
-                    <argLine>@{jacocoArgLine} -Xss64m</argLine>
+                    <argLine>@{jacocoArgLine} -Xss8m -Xmx1536m ${test.truffleFlags}</argLine>
                     <!-- Run independent test classes in parallel JVM forks, and skip the slowest
                          opt-in groups (benchmarks, real-browser, slow gallery) in the fast suite. -->
                     <forkCount>${test.forkCount}</forkCount>
@@ -198,8 +201,9 @@
                      which are individually heavy; with the benchmark (~150s) dominating wall time
                      anyway, trade parallelism for headroom: fewer forks and no method concurrency,
                      so the combined memory footprint stays well under what crashes a Truffle fork. -->
-                <test.forkCount>0.125C</test.forkCount>
+                <test.forkCount>0.25C</test.forkCount>
                 <test.parallel>false</test.parallel>
+                <test.truffleFlags/>
             </properties>
         </profile>
         <!--
@@ -271,6 +275,7 @@
                                 <buildArg>--no-fallback</buildArg>
                                 <buildArg>-O2</buildArg>
                                 <buildArg>-H:+ReportExceptionStackTraces</buildArg>
+                                <buildArg>--initialize-at-build-time=pl.matsuo.elm.types.Signatures</buildArg>
                             </buildArgs>
                         </configuration>
                     </plugin>

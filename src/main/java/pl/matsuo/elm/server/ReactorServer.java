@@ -74,21 +74,14 @@ public final class ReactorServer {
             exchange.close();
           }
         });
-    // A pool (not the default single caller-thread) so a held-open SSE connection never starves
-    // other requests. Daemon threads so the JVM can still exit.
-    server.setExecutor(
-        java.util.concurrent.Executors.newCachedThreadPool(
-            r -> {
-              Thread t = new Thread(r, "reactor");
-              t.setDaemon(true);
-              return t;
-            }));
+    // Virtual threads so held-open SSE connections never starve requests or pin OS threads.
+    server.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());
     server.start();
     return server;
   }
 
-  /** Server-Sent Events: holds the connection open and pushes a {@code reload} event whenever the
-   * generation bumps, so the browser reloads instantly instead of polling. */
+  /** Server-Sent Events: holds the connection open and pushes a {@code reload} event immediately
+   *  when the file watcher notifies {@code generation}, without 300ms sleep-polling. */
   private static void serveEvents(com.sun.net.httpserver.HttpExchange exchange, AtomicLong generation)
       throws java.io.IOException {
     exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
@@ -100,13 +93,20 @@ public final class ReactorServer {
       os.write(": connected\n\n".getBytes(StandardCharsets.UTF_8));
       os.flush();
       while (true) {
-        long g = generation.get();
-        if (g != last) {
-          last = g;
-          os.write(("data: " + g + "\n\n").getBytes(StandardCharsets.UTF_8));
-          os.flush(); // a write failure (client gone) breaks the loop
+        long g;
+        synchronized (generation) {
+          while ((g = generation.get()) == last) {
+            generation.wait(30_000);
+            if (generation.get() == last) {
+              // Periodic keep-alive comment detects closed sockets without busy polling.
+              os.write(": ping\n\n".getBytes(StandardCharsets.UTF_8));
+              os.flush();
+            }
+          }
         }
-        Thread.sleep(300);
+        last = g;
+        os.write(("data: " + g + "\n\n").getBytes(StandardCharsets.UTF_8));
+        os.flush(); // a write failure (client gone) breaks the loop
       }
     } catch (Exception e) {
       // client disconnected or the server is shutting down
@@ -281,28 +281,94 @@ public final class ReactorServer {
           + "else{setInterval(function(){fetch('/_reload').then(function(r){return r.text();})"
           + ".then(function(t){if(t!==g){location.reload();}}).catch(function(){});},700);}})();</script>";
 
-  /** Watches {@code dir} for {@code .elm} changes on a daemon thread, bumping {@code generation}. */
+  /** Watches {@code dir} for {@code .elm}/{@code elm.json}/{@code elm.lock} changes via OS
+   *  {@link java.nio.file.WatchService}, waking SSE clients immediately with zero polling CPU. */
   private static void startWatcher(Path dir, AtomicLong generation) {
     Thread t =
         new Thread(
             () -> {
-              long last = snapshot(dir);
-              while (!Thread.currentThread().isInterrupted()) {
-                try {
-                  Thread.sleep(400);
-                } catch (InterruptedException e) {
-                  return;
+              try (java.nio.file.WatchService ws = dir.getFileSystem().newWatchService()) {
+                registerWatchTree(dir, ws);
+                while (!Thread.currentThread().isInterrupted()) {
+                  java.nio.file.WatchKey key = ws.take();
+                  boolean relevant = false;
+                  Path watchedDir = (Path) key.watchable();
+                  for (java.nio.file.WatchEvent<?> ev : key.pollEvents()) {
+                    if (ev.kind() == java.nio.file.StandardWatchEventKinds.OVERFLOW) {
+                      relevant = true;
+                      continue;
+                    }
+                    Object ctx = ev.context();
+                    if (ctx instanceof Path name) {
+                      String s = name.toString();
+                      if (s.endsWith(".elm") || s.equals("elm.json") || s.equals("elm.lock")) {
+                        relevant = true;
+                      } else if (ev.kind() == java.nio.file.StandardWatchEventKinds.ENTRY_CREATE) {
+                        Path child = watchedDir.resolve(name);
+                        if (Files.isDirectory(child)) {
+                          registerWatchTree(child, ws);
+                        }
+                      }
+                    }
+                  }
+                  key.reset();
+                  if (relevant) {
+                    synchronized (generation) {
+                      generation.incrementAndGet();
+                      generation.notifyAll();
+                    }
+                  }
                 }
-                long now = snapshot(dir);
-                if (now != last) {
-                  last = now;
-                  generation.incrementAndGet();
+              } catch (InterruptedException e) {
+                return;
+              } catch (IOException e) {
+                // Fallback polling if WatchService is unavailable on this filesystem.
+                long last = snapshot(dir);
+                while (!Thread.currentThread().isInterrupted()) {
+                  try {
+                    Thread.sleep(400);
+                  } catch (InterruptedException ie) {
+                    return;
+                  }
+                  long now = snapshot(dir);
+                  if (now != last) {
+                    last = now;
+                    synchronized (generation) {
+                      generation.incrementAndGet();
+                      generation.notifyAll();
+                    }
+                  }
                 }
               }
             },
             "elm-reactor-watcher");
     t.setDaemon(true);
     t.start();
+  }
+
+  private static void registerWatchTree(Path root, java.nio.file.WatchService ws) throws IOException {
+    if (!Files.isDirectory(root)) return;
+    Files.walkFileTree(
+        root,
+        new java.nio.file.SimpleFileVisitor<>() {
+          @Override
+          public java.nio.file.FileVisitResult preVisitDirectory(
+              Path d, java.nio.file.attribute.BasicFileAttributes attrs) throws IOException {
+            Path fn = d.getFileName();
+            if (!d.equals(root) && fn != null) {
+              String n = fn.toString();
+              if (n.equals(".git") || n.equals("target") || n.equals("node_modules") || n.equals("elm-stuff")) {
+                return java.nio.file.FileVisitResult.SKIP_SUBTREE;
+              }
+            }
+            d.register(
+                ws,
+                java.nio.file.StandardWatchEventKinds.ENTRY_CREATE,
+                java.nio.file.StandardWatchEventKinds.ENTRY_MODIFY,
+                java.nio.file.StandardWatchEventKinds.ENTRY_DELETE);
+            return java.nio.file.FileVisitResult.CONTINUE;
+          }
+        });
   }
 
   /** A cheap fingerprint of the directory's .elm files plus the project manifest/lockfile (names +

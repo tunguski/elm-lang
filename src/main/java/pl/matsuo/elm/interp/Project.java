@@ -27,8 +27,16 @@ public final class Project {
   private final Map<String, Object> globals;
   /** Module names whose top-level functions are coverage-tracked, or null for no tracking. */
   private final java.util.Set<String> tracked;
+  private static final class CoverageFlag {
+    volatile boolean hit;
+  }
+
   private final java.util.Set<String> coverable = new java.util.LinkedHashSet<>();
-  private final java.util.Set<String> covered = new java.util.HashSet<>();
+  private final Map<String, CoverageFlag> coverageFlags = new java.util.concurrent.ConcurrentHashMap<>();
+
+  public Map<String, Module> modules() {
+    return java.util.Collections.unmodifiableMap(modules);
+  }
 
   private Project(List<String> sources) {
     this(sources, null, pl.matsuo.elm.config.Extensions.STANDARD);
@@ -137,14 +145,29 @@ public final class Project {
     return new Project(sources, trackedModules, extensions);
   }
 
+  private boolean isCovered(String name) {
+    CoverageFlag f = coverageFlags.get(name);
+    return f != null && f.hit;
+  }
+
+  private int coveredCount() {
+    int n = 0;
+    for (String name : coverable) {
+      if (isCovered(name)) n++;
+    }
+    return n;
+  }
+
   /** A one-line-per-function coverage report ("✓"/"✗") over the tracked modules, with a summary. */
   public String coverageReport() {
     StringBuilder sb = new StringBuilder();
+    int hit = 0;
     for (String name : coverable) {
-      sb.append(covered.contains(name) ? "✓ " : "✗ ").append(name).append("\n");
+      boolean ok = isCovered(name);
+      if (ok) hit++;
+      sb.append(ok ? "✓ " : "✗ ").append(name).append("\n");
     }
     int total = coverable.size();
-    int hit = covered.size();
     int pct = total == 0 ? 100 : 100 * hit / total;
     sb.append(hit).append("/").append(total).append(" functions exercised (").append(pct).append("%)\n");
     return sb.toString();
@@ -154,11 +177,11 @@ public final class Project {
    * percentage summary — suitable as a CI artifact. */
   public String coverageHtml() {
     int total = coverable.size();
-    int hit = covered.size();
+    int hit = coveredCount();
     int pct = total == 0 ? 100 : 100 * hit / total;
     StringBuilder rows = new StringBuilder();
     for (String name : coverable) {
-      boolean ok = covered.contains(name);
+      boolean ok = isCovered(name);
       rows.append("<li class=\"")
           .append(ok ? "hit" : "miss")
           .append("\"><span class=\"mark\">")
@@ -186,11 +209,12 @@ public final class Project {
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
   }
 
-  /** Wraps a top-level function so its invocation records the (unqualified) name as covered. */
+  /** Wraps a top-level function so its invocation flips a thread-safe volatile boolean flag. */
   private Object recordingValue(String name, Object value) {
     if (!(value instanceof pl.matsuo.elm.runtime.ElmCallable c)) {
       return value;
     }
+    CoverageFlag flag = coverageFlags.computeIfAbsent(name, k -> new CoverageFlag());
     return new pl.matsuo.elm.runtime.ElmCallable() {
       @Override
       public int arity() {
@@ -204,8 +228,20 @@ public final class Project {
 
       @Override
       public Object invoke(Object[] args) {
-        covered.add(name);
+        if (!flag.hit) flag.hit = true;
         return c.invoke(args);
+      }
+
+      @Override
+      public Object invoke1(Object a0) {
+        if (!flag.hit) flag.hit = true;
+        return c.invoke1(a0);
+      }
+
+      @Override
+      public Object invoke2(Object a0, Object a1) {
+        if (!flag.hit) flag.hit = true;
+        return c.invoke2(a0, a1);
       }
     };
   }

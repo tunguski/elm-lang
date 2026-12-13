@@ -140,7 +140,7 @@ public final class SiteGen {
           try {
             ApiDocs docs = ApiDocs.of(source);
             String name = docs.moduleName();
-            writePage(outDir, "api/" + name + ".html", DocGenerator.html(source));
+            writePage(outDir, "api/" + name + ".html", DocGenerator.html(docs));
             pathsOut.add("api/" + name + ".html");
             grouped
                 .computeIfAbsent(purpose(file), g -> new TreeMap<>())

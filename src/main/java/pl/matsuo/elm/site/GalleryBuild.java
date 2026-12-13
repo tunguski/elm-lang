@@ -62,48 +62,66 @@ public final class GalleryBuild {
   public static int generate(Path examplesDir, Path docsDir, Path outDir, PrintStream out)
       throws IOException {
     Path work = Files.createTempDirectory("elm-gallery-");
-    write(work.resolve("Site.elm"), Resources.read("/elm/site/Site.elm"));
-    write(work.resolve("Gallery.elm"), Resources.read("/elm/site/Gallery.elm"));
+    try {
+      write(work.resolve("Site.elm"), Resources.read("/elm/site/Site.elm"));
+      write(work.resolve("Gallery.elm"), Resources.read("/elm/site/Gallery.elm"));
 
-    Path examples = Files.createDirectories(work.resolve("examples"));
-    for (String slug : EXAMPLES) {
-      Files.copy(
-          examplesDir.resolve(slug + ".elm"),
-          examples.resolve(slug + ".elm"),
-          StandardCopyOption.REPLACE_EXISTING);
+      Path examples = Files.createDirectories(work.resolve("examples"));
+      for (String slug : EXAMPLES) {
+        Files.copy(
+            examplesDir.resolve(slug + ".elm"),
+            examples.resolve(slug + ".elm"),
+            StandardCopyOption.REPLACE_EXISTING);
+      }
+
+      Path docs = Files.createDirectories(work.resolve("docs"));
+      for (String guide : GUIDES) {
+        Files.copy(
+            docsDir.resolve(guide + ".md"),
+            docs.resolve(guide + ".md"),
+            StandardCopyOption.REPLACE_EXISTING);
+      }
+
+      Path assets = Files.createDirectories(work.resolve("assets"));
+      for (Map.Entry<String, String> e : ASSETS.entrySet()) {
+        write(assets.resolve(e.getKey()), Resources.read(e.getValue()));
+      }
+
+      // Load, plan and run the package phase of the Elm-defined build (baseDir = the work dir, so the
+      // build's `out/…` paths land under it).
+      String buildSource = Resources.read("/elm/site/Site.elm");
+      String buildLib = Resources.read("/elm/lib/Build.elm");
+      Project project = Project.load(buildSource, buildLib);
+      Object projectValue = project.entryValue("project");
+      Object planList =
+          Apply.applyAll(
+              project.value("Build", "plan"), new ElmData("Package", new Object[0]), projectValue);
+      int code = BuildRunner.run(planList, work, false, false, out);
+      if (code != 0) {
+        return code;
+      }
+
+      Files.createDirectories(outDir);
+      copyTree(work.resolve("out"), outDir);
+      out.println("Gallery (elm build) written to " + outDir.toAbsolutePath());
+      return 0;
+    } finally {
+      deleteTree(work);
     }
+  }
 
-    Path docs = Files.createDirectories(work.resolve("docs"));
-    for (String guide : GUIDES) {
-      Files.copy(
-          docsDir.resolve(guide + ".md"),
-          docs.resolve(guide + ".md"),
-          StandardCopyOption.REPLACE_EXISTING);
+  private static void deleteTree(Path root) {
+    try (var walk = Files.walk(root)) {
+      walk.sorted(java.util.Comparator.reverseOrder())
+          .forEach(
+              p -> {
+                try {
+                  Files.deleteIfExists(p);
+                } catch (IOException ignored) {
+                }
+              });
+    } catch (IOException ignored) {
     }
-
-    Path assets = Files.createDirectories(work.resolve("assets"));
-    for (Map.Entry<String, String> e : ASSETS.entrySet()) {
-      write(assets.resolve(e.getKey()), Resources.read(e.getValue()));
-    }
-
-    // Load, plan and run the package phase of the Elm-defined build (baseDir = the work dir, so the
-    // build's `out/…` paths land under it).
-    String buildSource = Resources.read("/elm/site/Site.elm");
-    String buildLib = Resources.read("/elm/lib/Build.elm");
-    Project project = Project.load(buildSource, buildLib);
-    Object projectValue = project.entryValue("project");
-    Object planList =
-        Apply.applyAll(
-            project.value("Build", "plan"), new ElmData("Package", new Object[0]), projectValue);
-    int code = BuildRunner.run(planList, work, false, false, out);
-    if (code != 0) {
-      return code;
-    }
-
-    Files.createDirectories(outDir);
-    copyTree(work.resolve("out"), outDir);
-    out.println("Gallery (elm build) written to " + outDir.toAbsolutePath());
-    return 0;
   }
 
   private static void write(Path path, String content) throws IOException {

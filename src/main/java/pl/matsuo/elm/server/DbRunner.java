@@ -77,11 +77,15 @@ public final class DbRunner {
       try (ResultSet rs = ps.executeQuery()) {
         ResultSetMetaData meta = rs.getMetaData();
         int cols = meta.getColumnCount();
+        int[] colTypes = new int[cols];
+        for (int i = 0; i < cols; i++) {
+          colTypes[i] = meta.getColumnType(i + 1);
+        }
         List<Object> rows = new ArrayList<>();
         while (rs.next()) {
           List<Object> cells = new ArrayList<>(cols);
-          for (int i = 1; i <= cols; i++) {
-            cells.add(cell(rs, i, meta.getColumnType(i)));
+          for (int i = 0; i < cols; i++) {
+            cells.add(cell(rs, i + 1, colTypes[i]));
           }
           rows.add(ElmList.fromJava(cells));
         }
@@ -121,19 +125,27 @@ public final class DbRunner {
     }
   }
 
-  /** Maps a result-set cell to the matching {@code Db.Value} constructor by its JDBC column type. */
+  private static final ElmData VNULL = new ElmData("VNull", ElmData.EMPTY_ARGS);
+
+  /** Maps a result-set cell to the matching {@code Db.Value} constructor without double-reading. */
   private static ElmData cell(ResultSet rs, int i, int sqlType) throws SQLException {
-    rs.getObject(i);
-    if (rs.wasNull()) {
-      return value("VNull");
-    }
     return switch (sqlType) {
-      case Types.INTEGER, Types.BIGINT, Types.SMALLINT, Types.TINYINT ->
-          value("VInt", rs.getLong(i));
-      case Types.BOOLEAN, Types.BIT -> value("VBool", rs.getBoolean(i));
-      case Types.FLOAT, Types.DOUBLE, Types.REAL, Types.DECIMAL, Types.NUMERIC ->
-          value("VReal", rs.getDouble(i));
-      default -> value("VText", rs.getString(i));
+      case Types.INTEGER, Types.BIGINT, Types.SMALLINT, Types.TINYINT -> {
+        long v = rs.getLong(i);
+        yield rs.wasNull() ? VNULL : value("VInt", v);
+      }
+      case Types.BOOLEAN, Types.BIT -> {
+        boolean v = rs.getBoolean(i);
+        yield rs.wasNull() ? VNULL : value("VBool", v);
+      }
+      case Types.FLOAT, Types.DOUBLE, Types.REAL, Types.DECIMAL, Types.NUMERIC -> {
+        double v = rs.getDouble(i);
+        yield rs.wasNull() ? VNULL : value("VReal", v);
+      }
+      default -> {
+        String v = rs.getString(i);
+        yield v == null ? VNULL : value("VText", v);
+      }
     };
   }
 

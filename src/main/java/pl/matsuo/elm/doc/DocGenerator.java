@@ -21,7 +21,11 @@ public final class DocGenerator {
   /** Renders the module's public API as a self-contained, searchable HTML page (from {@link ApiDocs},
    * i.e. the same structured form behind {@code docs.json}). */
   public static String html(String source) {
-    ApiDocs api = ApiDocs.of(source);
+    return html(ApiDocs.of(source));
+  }
+
+  /** Renders a pre-extracted {@link ApiDocs} as a self-contained, searchable HTML page. */
+  public static String html(ApiDocs api) {
     StringBuilder h = new StringBuilder();
     h.append("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">")
         .append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">")

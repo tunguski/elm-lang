@@ -49,7 +49,7 @@ jobs:
 
       - name: Coverage report (JaCoCo, best-effort)
         continue-on-error: true
-        run: ./mvnw -B -ntp -Pcoverage,full test
+        run: ./mvnw -B -ntp -Pcoverage,full -Dtest.excludedGroups=bench test
 
       - name: Upload coverage report
         if: always()
