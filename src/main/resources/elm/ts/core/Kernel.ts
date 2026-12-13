@@ -131,11 +131,11 @@ export function c8<T extends string, A, B, C, D, E, F, G, H>(
 
 /** Structural equality, matching the interpreter's `==` on every value the language can build. */
 export function eq(x: any, y: any): boolean {
-  if (typeof x === "number" || typeof x === "boolean" || typeof x === "string") {
-    return x === y;
+  if (x === y) {
+    return true;
   }
-  if (x === null || x === undefined || y === null || y === undefined) {
-    return x === y;
+  if (x === null || x === undefined || y === null || y === undefined || typeof x !== "object" || typeof y !== "object") {
+    return false;
   }
   if (x.$ === "Char") {
     return y.$ === "Char" && x.c === y.c;
@@ -167,6 +167,9 @@ export function eq(x: any, y: any): boolean {
     let a = x;
     let b = y;
     while (a.$ === "::" && b.$ === "::") {
+      if (a === b) {
+        return true;
+      }
       if (!eq(a.a, b.a)) {
         return false;
       }
@@ -186,7 +189,7 @@ export function eq(x: any, y: any): boolean {
     }
     return true;
   }
-  for (const k of Object.keys(x)) {
+  for (const k in x) {
     if (!eq(x[k], y[k])) {
       return false;
     }
@@ -196,6 +199,9 @@ export function eq(x: any, y: any): boolean {
 
 /** Elm's `compare` over comparable values: numbers, strings, chars, lists and tuples of them. */
 export function cmp(x: any, y: any): number {
+  if (x === y) {
+    return 0;
+  }
   if (typeof x === "number" || typeof x === "string") {
     return x < y ? -1 : x > y ? 1 : 0;
   }
@@ -206,6 +212,9 @@ export function cmp(x: any, y: any): number {
     let a = x;
     let b = y;
     while (a.$ === "::" && b.$ === "::") {
+      if (a === b) {
+        return 0;
+      }
       const c = cmp(a.a, b.a);
       if (c !== 0) {
         return c;
@@ -227,8 +236,12 @@ export function cmp(x: any, y: any): number {
   throw new Error("cannot compare");
 }
 
+const ORDER_LT: Order = c0("LT");
+const ORDER_EQ: Order = c0("EQ");
+const ORDER_GT: Order = c0("GT");
+
 export function ord(c: number): Order {
-  return c < 0 ? c0("LT") : c === 0 ? c0("EQ") : c0("GT");
+  return c < 0 ? ORDER_LT : c === 0 ? ORDER_EQ : ORDER_GT;
 }
 
 export function ordToInt(o: Order): number {
@@ -237,12 +250,23 @@ export function ordToInt(o: Order): number {
 
 // ---------------------------------------------------------------- operators
 
-/** `++` over the two appendables Elm has: strings and lists. */
+/** `++` over the two appendables Elm has: strings and lists (shares the right list's tail). */
 export function append(x: any, y: any): any {
   if (typeof x === "string") {
     return x + y;
   }
-  return list(toArray(x).concat(toArray(y)));
+  if (x.$ === "[]") {
+    return y;
+  }
+  if (y.$ === "[]") {
+    return x;
+  }
+  const arr = toArray(x);
+  let out = y;
+  for (let i = arr.length - 1; i >= 0; i--) {
+    out = cons(arr[i], out);
+  }
+  return out;
 }
 
 /** `//` — integer division truncating toward zero, and `0` for a zero divisor as Elm has it. */
@@ -265,31 +289,36 @@ export function access<K extends string>(k: K): (r: any) => any {
   return (r: any) => r[k];
 }
 
+const OPS: Record<string, (a: any) => (b: any) => any> = {
+  "+": (a) => (b) => a + b,
+  "-": (a) => (b) => a - b,
+  "*": (a) => (b) => a * b,
+  "/": (a) => (b) => a / b,
+  "//": (a) => (b) => idiv(a, b),
+  "^": (a) => (b) => Math.pow(a, b),
+  "==": (a) => (b) => eq(a, b),
+  "/=": (a) => (b) => !eq(a, b),
+  "<": (a) => (b) => cmp(a, b) < 0,
+  ">": (a) => (b) => cmp(a, b) > 0,
+  "<=": (a) => (b) => cmp(a, b) <= 0,
+  ">=": (a) => (b) => cmp(a, b) >= 0,
+  "&&": (a) => (b) => a && b,
+  "||": (a) => (b) => a || b,
+  "++": (a) => (b) => append(a, b),
+  "::": (a) => (b) => cons(a, b),
+  "|>": (a) => (b) => b(a),
+  "<|": (a) => (b) => a(b),
+  "<<": (a) => (b) => compose(a, b),
+  ">>": (a) => (b) => compose(b, a),
+};
+
 /** A built-in operator used as a value, e.g. `(+)` or `(++)`. */
 export function op(name: string): (a: any) => (b: any) => any {
-  switch (name) {
-    case "+": return (a) => (b) => a + b;
-    case "-": return (a) => (b) => a - b;
-    case "*": return (a) => (b) => a * b;
-    case "/": return (a) => (b) => a / b;
-    case "//": return (a) => (b) => idiv(a, b);
-    case "^": return (a) => (b) => Math.pow(a, b);
-    case "==": return (a) => (b) => eq(a, b);
-    case "/=": return (a) => (b) => !eq(a, b);
-    case "<": return (a) => (b) => cmp(a, b) < 0;
-    case ">": return (a) => (b) => cmp(a, b) > 0;
-    case "<=": return (a) => (b) => cmp(a, b) <= 0;
-    case ">=": return (a) => (b) => cmp(a, b) >= 0;
-    case "&&": return (a) => (b) => a && b;
-    case "||": return (a) => (b) => a || b;
-    case "++": return (a) => (b) => append(a, b);
-    case "::": return (a) => (b) => cons(a, b);
-    case "|>": return (a) => (b) => b(a);
-    case "<|": return (a) => (b) => a(b);
-    case "<<": return (a) => (b) => compose(a, b);
-    case ">>": return (a) => (b) => compose(b, a);
-    default: throw new Error("unknown operator: " + name);
+  const fn = OPS[name];
+  if (fn === undefined) {
+    throw new Error("unknown operator: " + name);
   }
+  return fn;
 }
 
 // -------------------------------------------------------------------- show

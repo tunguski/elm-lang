@@ -255,6 +255,14 @@ public final class TsPrinter {
         expr(t.value(), 0);
         out.append(";\n");
       }
+      case Stmt.While w -> {
+        pad();
+        out.append("while (");
+        expr(w.cond(), 0);
+        out.append(") {\n");
+        block(w.body());
+        line("}");
+      }
       case Stmt.ExprStmt e -> {
         pad();
         // A statement starting with `{` or `(` would parse as a block or be ambiguous.
@@ -458,24 +466,58 @@ public final class TsPrinter {
       out.append("{}");
       return;
     }
-    List<String> rendered = new ArrayList<>();
-    for (Expr.Obj.Entry entry : o.entries()) {
-      rendered.add(
-          switch (entry) {
-            case Expr.Obj.Entry.Prop p ->
-                TsType.propKey(p.key()) + ": " + sub(p.value(), PREC_ARROW, indent + 1);
-            case Expr.Obj.Entry.Spread s -> "..." + sub(s.value(), PREC_ARROW, indent + 1);
-          });
+    int budget = MAX_WIDTH - column() - 4;
+    boolean oneLine = budget >= 0;
+    if (oneLine) {
+      int rem = budget;
+      for (int i = 0; i < o.entries().size(); i++) {
+        if (i > 0) rem -= 2;
+        Expr.Obj.Entry entry = o.entries().get(i);
+        rem =
+            switch (entry) {
+              case Expr.Obj.Entry.Prop p ->
+                  estimateInline(p.value(), rem - TsType.propKey(p.key()).length() - 2);
+              case Expr.Obj.Entry.Spread s -> estimateInline(s.value(), rem - 3);
+            };
+        if (rem < 0) {
+          oneLine = false;
+          break;
+        }
+      }
     }
-    if (fitsOnOneLine(rendered, 4)) {
-      out.append("{ ").append(String.join(", ", rendered)).append(" }");
+    if (oneLine) {
+      out.append("{ ");
+      for (int i = 0; i < o.entries().size(); i++) {
+        if (i > 0) out.append(", ");
+        switch (o.entries().get(i)) {
+          case Expr.Obj.Entry.Prop p -> {
+            out.append(TsType.propKey(p.key())).append(": ");
+            expr(p.value(), PREC_ARROW);
+          }
+          case Expr.Obj.Entry.Spread s -> {
+            out.append("...");
+            expr(s.value(), PREC_ARROW);
+          }
+        }
+      }
+      out.append(" }");
       return;
     }
     out.append("{\n");
     indent++;
-    for (int i = 0; i < rendered.size(); i++) {
+    for (int i = 0; i < o.entries().size(); i++) {
       pad();
-      out.append(rendered.get(i)).append(i < rendered.size() - 1 ? ",\n" : "\n");
+      switch (o.entries().get(i)) {
+        case Expr.Obj.Entry.Prop p -> {
+          out.append(TsType.propKey(p.key())).append(": ");
+          expr(p.value(), PREC_ARROW);
+        }
+        case Expr.Obj.Entry.Spread s -> {
+          out.append("...");
+          expr(s.value(), PREC_ARROW);
+        }
+      }
+      out.append(i < o.entries().size() - 1 ? ",\n" : "\n");
     }
     indent--;
     pad();
@@ -484,11 +526,8 @@ public final class TsPrinter {
 
   /**
    * Prints a comma-separated list between {@code open} and {@code close}, on one line when it fits
-   * and one item per line when it does not.
-   *
-   * <p>Without this a compiled Elm view — a tree of nested calls — comes out as a single line
-   * thousands of characters long. The output is a build artifact, but one a person still has to
-   * read when something goes wrong in the browser.
+   * and one item per line when it does not. Uses bounded O(1)-depth inline width estimation so
+   * deeply nested views print in O(N) into the single {@code StringBuilder} instead of O(N×D).
    */
   private void items(char open, List<Expr> exprs, char close) {
     out.append(open);
@@ -496,43 +535,112 @@ public final class TsPrinter {
       out.append(close);
       return;
     }
-    List<String> rendered = new ArrayList<>();
-    for (Expr e : exprs) {
-      rendered.add(sub(e, PREC_ARROW, indent + 1));
+    int budget = MAX_WIDTH - column() - 2;
+    boolean oneLine = budget >= 0;
+    if (oneLine) {
+      int rem = budget;
+      for (int i = 0; i < exprs.size(); i++) {
+        if (i > 0) rem -= 2;
+        rem = estimateInline(exprs.get(i), rem);
+        if (rem < 0) {
+          oneLine = false;
+          break;
+        }
+      }
     }
-    if (fitsOnOneLine(rendered, 2)) {
-      out.append(String.join(", ", rendered)).append(close);
+    if (oneLine) {
+      for (int i = 0; i < exprs.size(); i++) {
+        if (i > 0) out.append(", ");
+        expr(exprs.get(i), PREC_ARROW);
+      }
+      out.append(close);
       return;
     }
     out.append('\n');
     indent++;
-    for (int i = 0; i < rendered.size(); i++) {
+    for (int i = 0; i < exprs.size(); i++) {
       pad();
-      out.append(rendered.get(i)).append(i < rendered.size() - 1 ? ",\n" : "\n");
+      expr(exprs.get(i), PREC_ARROW);
+      out.append(i < exprs.size() - 1 ? ",\n" : "\n");
     }
     indent--;
     pad();
     out.append(close);
   }
 
-  /** Whether these already-rendered items fit on the current line, delimiters included. */
-  private boolean fitsOnOneLine(List<String> rendered, int delimiters) {
-    int width = column() + delimiters;
-    for (String r : rendered) {
-      if (r.indexOf('\n') >= 0) {
-        return false; // an item that already spans lines never collapses back onto one
+  /**
+   * Estimates remaining line budget after printing {@code e} inline, returning {@code -1} as soon
+   * as {@code budget} is exceeded or a multi-line construct is encountered. Strictly bounded by
+   * {@code budget} (~100 chars), so printing is linear overall.
+   */
+  private int estimateInline(Expr e, int budget) {
+    if (budget < 0) return -1;
+    return switch (e) {
+      case Expr.Num n -> budget - num(n.value()).length();
+      case Expr.Str s -> budget - s.value().length() - 2;
+      case Expr.Bool b -> budget - (b.value() ? 4 : 5);
+      case Expr.Null ignored -> budget - 4;
+      case Expr.Undefined ignored -> budget - 9;
+      case Expr.Ident id -> budget - id.name().length();
+      case Expr.Member m -> estimateInline(m.obj(), budget - m.name().length() - 1);
+      case Expr.Index ix -> estimateInline(ix.index(), estimateInline(ix.obj(), budget - 2));
+      case Expr.Un u -> estimateInline(u.operand(), budget - u.op().length() - 1);
+      case Expr.Spread s -> estimateInline(s.value(), budget - 3);
+      case Expr.Bin b -> estimateInline(b.right(), estimateInline(b.left(), budget - b.op().length() - 2));
+      case Expr.Ternary t ->
+          estimateInline(t.els(), estimateInline(t.then(), estimateInline(t.cond(), budget - 6)));
+      case Expr.Cast c ->
+          lang == Lang.JS
+              ? estimateInline(c.expr(), budget)
+              : estimateInline(c.expr(), budget - 4 - TsType.show(c.type()).length());
+      case Expr.Call c -> {
+        int rem = estimateInline(c.fn(), budget - 2);
+        if (lang == Lang.TS && !c.typeArgs().isEmpty()) {
+          rem -= 2;
+          for (TsType t : c.typeArgs()) rem -= TsType.show(t).length() + 2;
+        }
+        for (int i = 0; i < c.args().size() && rem >= 0; i++) {
+          if (i > 0) rem -= 2;
+          rem = estimateInline(c.args().get(i), rem);
+        }
+        yield rem;
       }
-      width += r.length() + 2;
-    }
-    return width - 2 <= MAX_WIDTH;
-  }
-
-  /** Renders one expression in isolation, at {@code atIndent}, so its width can be measured. */
-  private String sub(Expr e, int min, int atIndent) {
-    TsPrinter p = new TsPrinter(lang);
-    p.indent = atIndent;
-    p.expr(e, min);
-    return p.out.toString();
+      case Expr.Arr a -> {
+        int rem = budget - 2;
+        for (int i = 0; i < a.items().size() && rem >= 0; i++) {
+          if (i > 0) rem -= 2;
+          rem = estimateInline(a.items().get(i), rem);
+        }
+        yield rem;
+      }
+      case Expr.Obj o -> {
+        if (o.entries().isEmpty()) yield budget - 2;
+        int rem = budget - 4;
+        for (int i = 0; i < o.entries().size() && rem >= 0; i++) {
+          if (i > 0) rem -= 2;
+          rem =
+              switch (o.entries().get(i)) {
+                case Expr.Obj.Entry.Prop p ->
+                    estimateInline(p.value(), rem - TsType.propKey(p.key()).length() - 2);
+                case Expr.Obj.Entry.Spread s -> estimateInline(s.value(), rem - 3);
+              };
+        }
+        yield rem;
+      }
+      case Expr.Arrow a -> {
+        int rem = budget - 6 - a.params().size() * 4;
+        yield estimateInline(a.body(), rem);
+      }
+      case Expr.Tpl t -> {
+        int rem = budget - 2;
+        for (String q : t.quasis()) rem -= q.length();
+        for (Expr ex : t.exprs()) rem = estimateInline(ex, rem - 3);
+        yield rem;
+      }
+      case Expr.Raw r -> r.text().indexOf('\n') >= 0 ? -1 : budget - r.text().length();
+      case Expr.Iife _, Expr.ArrowBlock _, Expr.Jsx _, Expr.JsxFragment _,
+          Expr.JsxText _ -> -1;
+    };
   }
 
   /** How far into the current line the output has got. */
@@ -664,12 +772,20 @@ public final class TsPrinter {
     return sb.append('"').toString();
   }
 
+  private static final String[] INDENTS = new String[32];
+
+  static {
+    for (int i = 0; i < INDENTS.length; i++) {
+      INDENTS[i] = "  ".repeat(i);
+    }
+  }
+
   private void pad() {
     if (skipPad) {
       skipPad = false;
       return;
     }
-    out.append("  ".repeat(indent));
+    out.append(indent < INDENTS.length ? INDENTS[indent] : "  ".repeat(indent));
   }
 
   private void line(String text) {

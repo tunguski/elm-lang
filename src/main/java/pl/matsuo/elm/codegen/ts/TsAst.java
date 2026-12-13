@@ -131,6 +131,8 @@ public final class TsAst {
 
     record If(Expr cond, List<Stmt> then, List<Stmt> els) implements Stmt {}
 
+    record While(Expr cond, List<Stmt> body) implements Stmt {}
+
     record Switch(Expr subject, List<Case> cases) implements Stmt {
       /** A {@code null} label is the {@code default:} clause. */
       public record Case(Expr label, List<Stmt> body) {}

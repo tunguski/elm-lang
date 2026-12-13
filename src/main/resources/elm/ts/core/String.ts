@@ -127,23 +127,15 @@ export function repeat(n: number): (s: string) => string {
 
 export function padLeft(n: number): (c: Char) => (s: string) => string {
   return (c) => (s) => {
-    const fill = String.fromCodePoint(c.c);
-    let out = s;
-    while (out.length < n) {
-      out = fill + out;
-    }
-    return out;
+    const need = n - s.length;
+    return need <= 0 ? s : String.fromCodePoint(c.c).repeat(need) + s;
   };
 }
 
 export function padRight(n: number): (c: Char) => (s: string) => string {
   return (c) => (s) => {
-    const fill = String.fromCodePoint(c.c);
-    let out = s;
-    while (out.length < n) {
-      out += fill;
-    }
-    return out;
+    const need = n - s.length;
+    return need <= 0 ? s : s + String.fromCodePoint(c.c).repeat(need);
   };
 }
 
@@ -173,41 +165,69 @@ export function toFloat(s: string): Maybe<number> {
 }
 
 export function toList(s: string): List<Char> {
-  return list(Array.from(s).map((ch) => chr(ch.codePointAt(0)!)));
+  const out: Char[] = [];
+  for (const ch of s) {
+    out.push(chr(ch.codePointAt(0)!));
+  }
+  return list(out);
 }
 
 export function fromList(cs: List<Char>): string {
-  return toArray(cs)
-    .map((c) => String.fromCodePoint(c.c))
-    .join("");
+  let out = "";
+  for (let cur = cs; cur.$ === "::"; cur = cur.b) {
+    out += String.fromCodePoint(cur.a.c);
+  }
+  return out;
 }
 
 export function map(f: (c: Char) => Char): (s: string) => string {
-  return (s) =>
-    Array.from(s)
-      .map((ch) => String.fromCodePoint(f(chr(ch.codePointAt(0)!)).c))
-      .join("");
+  return (s) => {
+    let out = "";
+    for (const ch of s) {
+      out += String.fromCodePoint(f(chr(ch.codePointAt(0)!)).c);
+    }
+    return out;
+  };
 }
 
 export function filter(f: (c: Char) => boolean): (s: string) => string {
-  return (s) =>
-    Array.from(s)
-      .filter((ch) => f(chr(ch.codePointAt(0)!)))
-      .join("");
+  return (s) => {
+    let out = "";
+    for (const ch of s) {
+      if (f(chr(ch.codePointAt(0)!))) {
+        out += ch;
+      }
+    }
+    return out;
+  };
 }
 
 export function all(f: (c: Char) => boolean): (s: string) => boolean {
-  return (s) => Array.from(s).every((ch) => f(chr(ch.codePointAt(0)!)));
+  return (s) => {
+    for (const ch of s) {
+      if (!f(chr(ch.codePointAt(0)!))) {
+        return false;
+      }
+    }
+    return true;
+  };
 }
 
 export function any(f: (c: Char) => boolean): (s: string) => boolean {
-  return (s) => Array.from(s).some((ch) => f(chr(ch.codePointAt(0)!)));
+  return (s) => {
+    for (const ch of s) {
+      if (f(chr(ch.codePointAt(0)!))) {
+        return true;
+      }
+    }
+    return false;
+  };
 }
 
 export function foldl<b>(f: (c: Char) => (acc: b) => b): (init: b) => (s: string) => b {
   return (init) => (s) => {
     let acc = init;
-    for (const ch of Array.from(s)) {
+    for (const ch of s) {
       acc = f(chr(ch.codePointAt(0)!))(acc);
     }
     return acc;

@@ -81,7 +81,11 @@ export function toList<k, v>(d: Dict<k, v>): List<Tuple2<k, v>> {
 }
 
 export function fromList<k, v>(pairs: List<Tuple2<k, v>>): Dict<k, v> {
-  return dictFromArray(toArray(pairs).map((p) => [p.vs[0], p.vs[1]] as [k, v]));
+  const arr: Array<[k, v]> = [];
+  for (let cur = pairs; cur.$ === "::"; cur = cur.b) {
+    arr.push([cur.a.vs[0], cur.a.vs[1]]);
+  }
+  return dictFromArray(arr);
 }
 
 export function map<k, a, b>(f: (k: k) => (v: a) => b): (d: Dict<k, a>) => Dict<k, b> {
@@ -117,25 +121,71 @@ export function foldr<k, v, b>(
 }
 
 export function union<k, v>(left: Dict<k, v>): (right: Dict<k, v>) => Dict<k, v> {
-  // Elm's `union` is left-biased: a key in both keeps the left value.
+  // Elm's `union` is left-biased: O(N + M) two-pointer merge over sorted arrays.
   return (right) => {
-    let out = right;
-    for (const e of left.a) {
-      out = dictInsert(out, e[0], e[1]);
+    const L = left.a;
+    const R = right.a;
+    if (L.length === 0) return right;
+    if (R.length === 0) return left;
+    const out: Array<[k, v]> = [];
+    let i = 0;
+    let j = 0;
+    while (i < L.length && j < R.length) {
+      const c = cmp(L[i][0], R[j][0]);
+      if (c < 0) {
+        out.push(L[i++]);
+      } else if (c > 0) {
+        out.push(R[j++]);
+      } else {
+        out.push(L[i++]);
+        j++;
+      }
     }
-    return out;
+    while (i < L.length) out.push(L[i++]);
+    while (j < R.length) out.push(R[j++]);
+    return { $: "Dict", a: out };
   };
 }
 
 export function intersect<k, v>(left: Dict<k, v>): (right: Dict<k, v>) => Dict<k, v> {
-  return (right) => ({ $: "Dict", a: left.a.filter((e) => dictFind(right.a, e[0]) >= 0) });
+  return (right) => {
+    const L = left.a;
+    const R = right.a;
+    const out: Array<[k, v]> = [];
+    let i = 0;
+    let j = 0;
+    while (i < L.length && j < R.length) {
+      const c = cmp(L[i][0], R[j][0]);
+      if (c < 0) i++;
+      else if (c > 0) j++;
+      else {
+        out.push(L[i++]);
+        j++;
+      }
+    }
+    return { $: "Dict", a: out };
+  };
 }
 
 export function diff<k, a>(left: Dict<k, a>): <b>(right: Dict<k, b>) => Dict<k, a> {
-  return <b>(right: Dict<k, b>) => ({
-    $: "Dict",
-    a: left.a.filter((e) => dictFind(right.a, e[0]) < 0),
-  });
+  return <b>(right: Dict<k, b>) => {
+    const L = left.a;
+    const R = right.a;
+    const out: Array<[k, a]> = [];
+    let i = 0;
+    let j = 0;
+    while (i < L.length && j < R.length) {
+      const c = cmp(L[i][0], R[j][0]);
+      if (c < 0) out.push(L[i++]);
+      else if (c > 0) j++;
+      else {
+        i++;
+        j++;
+      }
+    }
+    while (i < L.length) out.push(L[i++]);
+    return { $: "Dict", a: out };
+  };
 }
 
 export function update<k>(

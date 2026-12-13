@@ -48,10 +48,18 @@ export function mapSubtree<a, b>(node: VNode<a>, f: (msg: a) => b): VNode<b> {
   return node as unknown as VNode<b>;
 }
 
+type ListenerSlot = {
+  fn: EventListener;
+  handler: Handler<any> | null;
+  mapper: Mapper;
+  dispatch: (msg: any) => void;
+};
+
 /** What a rendered element remembers, so the next patch can tell what actually changed. */
 type Rendered = {
   vnode: VNode<any>;
-  listeners: Map<string, EventListener>;
+  listeners: Map<string, ListenerSlot>;
+  style: string;
 };
 
 const rendered = new WeakMap<Node, Rendered>();
@@ -62,18 +70,18 @@ export function patchInto<msg>(
   next: ReadonlyArray<VNode<msg>>,
   dispatch: (msg: msg) => void,
 ): void {
-  const existing = Array.from(container.childNodes);
+  const ns = elementNs(container);
   for (let i = 0; i < next.length; i++) {
-    const before = i < existing.length ? existing[i] : null;
-    const node = patch(before, next[i], dispatch, elementNs(container));
+    const before = container.childNodes[i] ?? null;
+    const node = patch(before, next[i], dispatch, ns);
     if (before === null) {
       container.appendChild(node);
     } else if (before !== node) {
       container.replaceChild(node, before);
     }
   }
-  for (let i = next.length; i < existing.length; i++) {
-    container.removeChild(existing[i]);
+  while (container.childNodes.length > next.length) {
+    container.removeChild(container.lastChild!);
   }
 }
 
@@ -112,9 +120,8 @@ function patch<msg>(
 
   applyAttributes(el, next, dispatch, reusable ? rendered.get(el) : undefined);
 
-  const kids = Array.from(el.childNodes);
   for (let i = 0; i < next.kids.length; i++) {
-    const before = i < kids.length ? kids[i] : null;
+    const before = el.childNodes[i] ?? null;
     const child = patch(before, next.kids[i], dispatch, childNs);
     if (before === null) {
       el.appendChild(child);
@@ -122,8 +129,8 @@ function patch<msg>(
       el.replaceChild(child, before);
     }
   }
-  for (let i = next.kids.length; i < kids.length; i++) {
-    el.removeChild(kids[i]);
+  while (el.childNodes.length > next.kids.length) {
+    el.removeChild(el.lastChild!);
   }
   return el;
 }
@@ -134,7 +141,10 @@ function applyAttributes<msg>(
   dispatch: (msg: msg) => void,
   previous: Rendered | undefined,
 ): void {
-  const listeners = previous?.listeners ?? new Map<string, EventListener>();
+  const listeners = previous?.listeners ?? new Map<string, ListenerSlot>();
+  for (const slot of listeners.values()) {
+    slot.handler = null;
+  }
   const wanted = new Set<string>();
   let style = "";
 
@@ -156,24 +166,40 @@ function applyAttributes<msg>(
         style += a.name + ":" + a.value + ";";
         break;
       case "event": {
-        // The listener is replaced on every patch because the handler closes over this render's
-        // mapper; removing and re-adding keeps exactly one registration per event name.
+        // Stable per-event dispatcher: refresh handler/mapper in place without DOM churn.
         const domEvent = a.name === "check" ? "change" : a.name;
-        const old = listeners.get(domEvent);
-        if (old !== undefined) {
-          el.removeEventListener(domEvent, old);
+        const slot = listeners.get(domEvent);
+        if (slot !== undefined) {
+          slot.handler = a.handler;
+          slot.mapper = next.mapper;
+          slot.dispatch = dispatch;
+        } else {
+          const fresh: ListenerSlot = {
+            fn: (e: Event) => {
+              const h = fresh.handler;
+              if (h === null) return;
+              if (h.stopPropagation) e.stopPropagation();
+              if (h.preventDefault) e.preventDefault();
+              const msg = h.run(e);
+              if (msg !== null) fresh.dispatch(fresh.mapper.fn(msg));
+            },
+            handler: a.handler,
+            mapper: next.mapper,
+            dispatch,
+          };
+          el.addEventListener(domEvent, fresh.fn);
+          listeners.set(domEvent, fresh);
         }
-        const fn = listener(a.handler, next.mapper, dispatch);
-        el.addEventListener(domEvent, fn);
-        listeners.set(domEvent, fn);
         break;
       }
     }
   }
-  if (style !== "") {
-    el.setAttribute("style", style);
-  } else if (el.hasAttribute("style")) {
-    el.removeAttribute("style");
+  if (style !== (previous?.style ?? "")) {
+    if (style !== "") {
+      el.setAttribute("style", style);
+    } else if (el.hasAttribute("style")) {
+      el.removeAttribute("style");
+    }
   }
 
   // Drop attributes the previous render set that this one does not.
@@ -184,24 +210,5 @@ function applyAttributes<msg>(
       }
     }
   }
-  rendered.set(el, { vnode: next, listeners });
-}
-
-function listener<msg>(
-  handler: Handler<any>,
-  mapper: Mapper,
-  dispatch: (msg: msg) => void,
-): EventListener {
-  return (e: Event) => {
-    if (handler.stopPropagation) {
-      e.stopPropagation();
-    }
-    if (handler.preventDefault) {
-      e.preventDefault();
-    }
-    const msg = handler.run(e);
-    if (msg !== null) {
-      dispatch(mapper.fn(msg));
-    }
-  };
+  rendered.set(el, { vnode: next, listeners, style });
 }

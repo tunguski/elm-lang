@@ -18,6 +18,7 @@ import pl.matsuo.elm.ast.Pattern;
 import pl.matsuo.elm.ast.Type;
 import pl.matsuo.elm.error.ElmRuntimeError;
 import pl.matsuo.elm.interp.Prelude;
+import pl.matsuo.elm.opt.ConstantFold;
 
 /**
  * Compiles an Elm {@link Module} to a TypeScript module.
@@ -59,6 +60,8 @@ public final class TsCompiler implements TsTypes.Resolver {
           "throw", "true", "try", "typeof", "var", "void", "while", "with", "yield",
           // Not reserved words, but a module is strict mode and cannot bind either name.
           "eval", "arguments");
+
+  private static final Map<String, String> DEFAULT_UNQUALIFIED = Prelude.defaultUnqualified();
 
   private final Module module;
   private final Map<String, ModuleInfo> project;
@@ -230,7 +233,7 @@ public final class TsCompiler implements TsTypes.Resolver {
         default -> {}
       }
     }
-    for (Decl d : orderTopLevel(module.decls())) {
+    for (Decl d : orderTopLevel(ConstantFold.foldDecls(module.decls()))) {
       if (d instanceof Decl.Value v) {
         decls.add(value(v, true));
       }
@@ -390,7 +393,27 @@ public final class TsCompiler implements TsTypes.Resolver {
     }
 
     localFrames.push(bound);
-    TsAst.Expr body = assertDeclared(annotateBody(compile(v.body()), curried.resultType(), typeParams), curried.resultType(), typeParams);
+    boolean canTco =
+        v.params().stream().allMatch(p -> p instanceof Pattern.Var)
+            && isSelfTailRecursive(v.name(), v.params().size(), v.body())
+            && !containsClosureOrLocalShadow(v.body(), bound);
+    List<TsAst.Stmt> innermostStmts = null;
+    TsAst.Expr body = null;
+    if (canTco) {
+      List<TsAst.Stmt> loopBody = new ArrayList<>();
+      emitTailStmts(v.body(), v.name(), binderNames, curried.resultType(), typeParams, loopBody);
+      innermostStmts = List.of(new TsAst.Stmt.While(new TsAst.Expr.Bool(true), loopBody));
+    } else {
+      body =
+          assertDeclared(
+              annotateBody(compile(v.body()), curried.resultType(), typeParams),
+              curried.resultType(),
+              typeParams);
+      if (body instanceof TsAst.Expr.Iife iife && !redeclaresAny(iife.body(), bound)) {
+        innermostStmts = iife.body();
+        body = null;
+      }
+    }
     localFrames.pop();
 
     // Every curried parameter carries a type, not just the first. Left bare, an inner arrow of an
@@ -401,7 +424,12 @@ public final class TsCompiler implements TsTypes.Resolver {
       // inner level binds, which is not in scope at the point the annotation would be written.
       TsType pt = ann.isPresent() ? null : TsType.ANY;
       List<TsAst.Param> ps = List.of(new TsAst.Param(binderNames.get(i), pt));
-      if (destructuring.get(i).isEmpty()) {
+      if (innermostStmts != null) {
+        List<TsAst.Stmt> inner = new ArrayList<>(destructuring.get(i));
+        inner.addAll(innermostStmts);
+        body = new TsAst.Expr.ArrowBlock(ps, inner, null);
+        innermostStmts = null;
+      } else if (destructuring.get(i).isEmpty()) {
         body = new TsAst.Expr.Arrow(ps, body);
       } else {
         List<TsAst.Stmt> inner = new ArrayList<>(destructuring.get(i));
@@ -410,7 +438,11 @@ public final class TsCompiler implements TsTypes.Resolver {
       }
     }
     List<TsAst.Stmt> stmts = new ArrayList<>(destructuring.get(0));
-    stmts.add(new TsAst.Stmt.Return(body));
+    if (innermostStmts != null) {
+      stmts.addAll(innermostStmts);
+    } else {
+      stmts.add(new TsAst.Stmt.Return(body));
+    }
 
     return new TsAst.Decl.Fn(
         exported,
@@ -419,6 +451,222 @@ public final class TsCompiler implements TsTypes.Resolver {
         List.of(new TsAst.Param(binderNames.get(0), curried.firstParam())),
         curried.returnType(),
         stmts);
+  }
+
+  /** True if any direct statement in {@code stmts} declares a `const`/`let` colliding with {@code bound}. */
+  private static boolean redeclaresAny(List<TsAst.Stmt> stmts, Set<String> bound) {
+    for (TsAst.Stmt s : stmts) {
+      if (s instanceof TsAst.Stmt.Const c && bound.contains(c.name())) return true;
+      if (s instanceof TsAst.Stmt.Let l && bound.contains(l.name())) return true;
+    }
+    return false;
+  }
+
+  /** True if {@code body} contains a lambda or nested binding shadowing any loop parameter. */
+  private static boolean containsClosureOrLocalShadow(Expr e, Set<String> loopParams) {
+    return switch (e) {
+      case Expr.Lambda ignored -> true;
+      case Expr.If i ->
+          containsClosureOrLocalShadow(i.cond(), loopParams)
+              || containsClosureOrLocalShadow(i.thenBranch(), loopParams)
+              || containsClosureOrLocalShadow(i.elseBranch(), loopParams);
+      case Expr.App a ->
+          containsClosureOrLocalShadow(a.fn(), loopParams)
+              || containsClosureOrLocalShadow(a.arg(), loopParams);
+      case Expr.BinOp b ->
+          containsClosureOrLocalShadow(b.left(), loopParams)
+              || containsClosureOrLocalShadow(b.right(), loopParams);
+      case Expr.Let l -> {
+        for (Decl d : l.defs()) {
+          if (d instanceof Decl.Value v) {
+            if (!v.params().isEmpty() || loopParams.contains(v.name())) yield true;
+            if (containsClosureOrLocalShadow(v.body(), loopParams)) yield true;
+          } else if (d instanceof Decl.Destructure de) {
+            Set<String> names = new HashSet<>();
+            collectPatVars(de.pattern(), names);
+            for (String n : names) if (loopParams.contains(n)) yield true;
+            if (containsClosureOrLocalShadow(de.body(), loopParams)) yield true;
+          }
+        }
+        yield containsClosureOrLocalShadow(l.body(), loopParams);
+      }
+      case Expr.Case c -> {
+        if (containsClosureOrLocalShadow(c.scrutinee(), loopParams)) yield true;
+        for (Expr.Case.Branch br : c.branches()) {
+          Set<String> names = new HashSet<>();
+          collectPatVars(br.pattern(), names);
+          for (String n : names) if (loopParams.contains(n)) yield true;
+          if (containsClosureOrLocalShadow(br.body(), loopParams)) yield true;
+        }
+        yield false;
+      }
+      case Expr.Negate n -> containsClosureOrLocalShadow(n.operand(), loopParams);
+      case Expr.ListLit l -> l.items().stream().anyMatch(x -> containsClosureOrLocalShadow(x, loopParams));
+      case Expr.Tuple t -> t.items().stream().anyMatch(x -> containsClosureOrLocalShadow(x, loopParams));
+      case Expr.Record r -> r.fields().stream().anyMatch(f -> containsClosureOrLocalShadow(f.value(), loopParams));
+      case Expr.RecordAccess a -> containsClosureOrLocalShadow(a.target(), loopParams);
+      case Expr.RecordUpdate u -> u.fields().stream().anyMatch(f -> containsClosureOrLocalShadow(f.value(), loopParams));
+      default -> false;
+    };
+  }
+
+  private static void collectPatVars(Pattern p, Set<String> out) {
+    switch (p) {
+      case Pattern.Var v -> out.add(v.name());
+      case Pattern.Alias a -> { out.add(a.name()); collectPatVars(a.pattern(), out); }
+      case Pattern.Ctor c -> c.args().forEach(x -> collectPatVars(x, out));
+      case Pattern.Tuple t -> t.items().forEach(x -> collectPatVars(x, out));
+      case Pattern.ListPat l -> l.items().forEach(x -> collectPatVars(x, out));
+      case Pattern.Cons cs -> { collectPatVars(cs.head(), out); collectPatVars(cs.tail(), out); }
+      case Pattern.RecordPat r -> out.addAll(r.fields());
+      default -> {}
+    }
+  }
+
+  private static boolean isSelfTailRecursive(String fnName, int arity, Expr body) {
+    return hasSelfTailCall(fnName, arity, body) && !hasNonTailSelfCall(fnName, arity, body, true);
+  }
+
+  private static List<Expr> collectSelfCallArgs(String fnName, int arity, Expr e) {
+    List<Expr> args = new ArrayList<>();
+    Expr head = e;
+    while (head instanceof Expr.App a) {
+      args.add(0, a.arg());
+      head = a.fn();
+    }
+    if (args.size() == arity && head instanceof Expr.Var v && v.module() == null && v.name().equals(fnName)) {
+      return args;
+    }
+    return null;
+  }
+
+  private static boolean hasSelfTailCall(String fnName, int arity, Expr e) {
+    return switch (e) {
+      case Expr.If i ->
+          hasSelfTailCall(fnName, arity, i.thenBranch())
+              || hasSelfTailCall(fnName, arity, i.elseBranch());
+      case Expr.Let l -> hasSelfTailCall(fnName, arity, l.body());
+      case Expr.Case c -> c.branches().stream().anyMatch(br -> hasSelfTailCall(fnName, arity, br.body()));
+      case Expr.App a -> collectSelfCallArgs(fnName, arity, a) != null;
+      default -> false;
+    };
+  }
+
+  private static boolean hasNonTailSelfCall(String fnName, int arity, Expr e, boolean inTail) {
+    return switch (e) {
+      case Expr.Var v -> v.module() == null && v.name().equals(fnName);
+      case Expr.If i ->
+          hasNonTailSelfCall(fnName, arity, i.cond(), false)
+              || hasNonTailSelfCall(fnName, arity, i.thenBranch(), inTail)
+              || hasNonTailSelfCall(fnName, arity, i.elseBranch(), inTail);
+      case Expr.Let l -> {
+        for (Decl d : l.defs()) {
+          if (d instanceof Decl.Value v && hasNonTailSelfCall(fnName, arity, v.body(), false)) yield true;
+          if (d instanceof Decl.Destructure de && hasNonTailSelfCall(fnName, arity, de.body(), false)) yield true;
+        }
+        yield hasNonTailSelfCall(fnName, arity, l.body(), inTail);
+      }
+      case Expr.Case c ->
+          hasNonTailSelfCall(fnName, arity, c.scrutinee(), false)
+              || c.branches().stream().anyMatch(br -> hasNonTailSelfCall(fnName, arity, br.body(), inTail));
+      case Expr.App a -> {
+        List<Expr> selfArgs = inTail ? collectSelfCallArgs(fnName, arity, a) : null;
+        if (selfArgs != null) {
+          yield selfArgs.stream().anyMatch(arg -> hasNonTailSelfCall(fnName, arity, arg, false));
+        }
+        yield hasNonTailSelfCall(fnName, arity, a.fn(), false)
+            || hasNonTailSelfCall(fnName, arity, a.arg(), false);
+      }
+      case Expr.BinOp b ->
+          hasNonTailSelfCall(fnName, arity, b.left(), false)
+              || hasNonTailSelfCall(fnName, arity, b.right(), false);
+      case Expr.Negate n -> hasNonTailSelfCall(fnName, arity, n.operand(), false);
+      case Expr.ListLit l -> l.items().stream().anyMatch(x -> hasNonTailSelfCall(fnName, arity, x, false));
+      case Expr.Tuple t -> t.items().stream().anyMatch(x -> hasNonTailSelfCall(fnName, arity, x, false));
+      case Expr.Record r -> r.fields().stream().anyMatch(f -> hasNonTailSelfCall(fnName, arity, f.value(), false));
+      case Expr.RecordAccess a -> hasNonTailSelfCall(fnName, arity, a.target(), false);
+      case Expr.RecordUpdate u -> u.fields().stream().anyMatch(f -> hasNonTailSelfCall(fnName, arity, f.value(), false));
+      default -> false;
+    };
+  }
+
+  private void emitTailStmts(
+      Expr e, String fnName, List<String> paramNames, TsType resultType, List<String> typeParams,
+      List<TsAst.Stmt> out) {
+    if (e instanceof Expr.If iff) {
+      List<TsAst.Stmt> thenStmts = new ArrayList<>();
+      List<TsAst.Stmt> elseStmts = new ArrayList<>();
+      emitTailStmts(iff.thenBranch(), fnName, paramNames, resultType, typeParams, thenStmts);
+      emitTailStmts(iff.elseBranch(), fnName, paramNames, resultType, typeParams, elseStmts);
+      out.add(new TsAst.Stmt.If(compile(iff.cond()), thenStmts, elseStmts));
+      return;
+    }
+    if (e instanceof Expr.Let let) {
+      Set<String> names = new HashSet<>();
+      for (Decl d : let.defs()) {
+        if (d instanceof Decl.Value v) names.add(v.name());
+        else if (d instanceof Decl.Destructure de) patternNames(de.pattern(), names);
+      }
+      localFrames.push(names);
+      for (Decl d : let.defs()) {
+        if (d instanceof Decl.Value v && !v.params().isEmpty()) out.add(declToStmt(value(v, false)));
+      }
+      for (Decl d : let.defs()) {
+        if (d instanceof Decl.Value v && v.params().isEmpty()) {
+          out.add(declToStmt(value(v, false)));
+        } else if (d instanceof Decl.Destructure de) {
+          String tmp = "$d" + (counter++);
+          out.add(new TsAst.Stmt.Const(tmp, compile(de.body())));
+          bindPattern(de.pattern(), TsAst.id(tmp), out, new HashSet<>());
+        }
+      }
+      emitTailStmts(let.body(), fnName, paramNames, resultType, typeParams, out);
+      localFrames.pop();
+      return;
+    }
+    if (e instanceof Expr.Case c) {
+      String subj = "$s" + (counter++);
+      out.add(new TsAst.Stmt.Const(subj, compile(c.scrutinee())));
+      for (Expr.Case.Branch br : c.branches()) {
+        List<TsAst.Expr> conds = new ArrayList<>();
+        List<TsAst.Stmt> binds = new ArrayList<>();
+        Set<String> names = new HashSet<>();
+        matchPattern(br.pattern(), TsAst.id(subj), conds, binds, names);
+        localFrames.push(names);
+        List<TsAst.Stmt> branch = new ArrayList<>(binds);
+        emitTailStmts(br.body(), fnName, paramNames, resultType, typeParams, branch);
+        localFrames.pop();
+        if (conds.isEmpty()) {
+          out.addAll(branch);
+          return;
+        }
+        out.add(new TsAst.Stmt.If(and(conds), branch, List.of()));
+      }
+      out.add(nonExhaustive());
+      return;
+    }
+    if (e instanceof Expr.App app) {
+      List<Expr> selfArgs = collectSelfCallArgs(fnName, paramNames.size(), app);
+      if (selfArgs != null) {
+        if (paramNames.size() == 1) {
+          out.add(new TsAst.Stmt.ExprStmt(new TsAst.Expr.Bin("=", TsAst.id(paramNames.get(0)), compile(selfArgs.get(0)))));
+        } else {
+          List<String> tmps = new ArrayList<>(paramNames.size());
+          for (int i = 0; i < paramNames.size(); i++) {
+            String tmp = "$n" + (counter++);
+            tmps.add(tmp);
+            out.add(new TsAst.Stmt.Const(tmp, compile(selfArgs.get(i))));
+          }
+          for (int i = 0; i < paramNames.size(); i++) {
+            out.add(new TsAst.Stmt.ExprStmt(new TsAst.Expr.Bin("=", TsAst.id(paramNames.get(i)), TsAst.id(tmps.get(i)))));
+          }
+        }
+        out.add(new TsAst.Stmt.Raw("continue;"));
+        return;
+      }
+    }
+    TsAst.Expr res = assertDeclared(annotateBody(compile(e), resultType, typeParams), resultType, typeParams);
+    out.add(new TsAst.Stmt.Return(res));
   }
 
   /** A curried signature split into the type variables each level binds. */
@@ -1217,6 +1465,17 @@ public final class TsCompiler implements TsTypes.Resolver {
 
   // ------------------------------------------------------------- operators
 
+  private static boolean isPrimitiveScalar(Expr e) {
+    return e instanceof Expr.IntLit
+        || e instanceof Expr.FloatLit
+        || e instanceof Expr.StrLit
+        || (e instanceof Expr.Ctor c && (c.name().equals("True") || c.name().equals("False")));
+  }
+
+  private static boolean isOrderedPrimitive(Expr e) {
+    return e instanceof Expr.IntLit || e instanceof Expr.FloatLit || e instanceof Expr.StrLit;
+  }
+
   private TsAst.Expr binOp(String op, Expr leftExpr, Expr rightExpr) {
     if (!pl.matsuo.elm.interp.Operators.isBuiltin(op)) {
       // A package-defined operator is the function `(op)` applied to both sides.
@@ -1230,12 +1489,30 @@ public final class TsCompiler implements TsTypes.Resolver {
       case "+", "-", "*", "/" -> new TsAst.Expr.Bin(op, l, r);
       case "//" -> kernel("idiv", l, r);
       case "^" -> new TsAst.Expr.Call(TsAst.dot(TsAst.id("Math"), "pow"), List.of(l, r));
-      case "==" -> kernel("eq", l, r);
-      case "/=" -> new TsAst.Expr.Un("!", kernel("eq", l, r));
-      case "<" -> new TsAst.Expr.Bin("<", kernel("cmp", l, r), TsAst.num(0));
-      case ">" -> new TsAst.Expr.Bin(">", kernel("cmp", l, r), TsAst.num(0));
-      case "<=" -> new TsAst.Expr.Bin("<=", kernel("cmp", l, r), TsAst.num(0));
-      case ">=" -> new TsAst.Expr.Bin(">=", kernel("cmp", l, r), TsAst.num(0));
+      case "==" ->
+          (isPrimitiveScalar(leftExpr) || isPrimitiveScalar(rightExpr))
+              ? new TsAst.Expr.Bin("===", l, r)
+              : kernel("eq", l, r);
+      case "/=" ->
+          (isPrimitiveScalar(leftExpr) || isPrimitiveScalar(rightExpr))
+              ? new TsAst.Expr.Bin("!==", l, r)
+              : new TsAst.Expr.Un("!", kernel("eq", l, r));
+      case "<" ->
+          (isOrderedPrimitive(leftExpr) || isOrderedPrimitive(rightExpr))
+              ? new TsAst.Expr.Bin("<", l, r)
+              : new TsAst.Expr.Bin("<", kernel("cmp", l, r), TsAst.num(0));
+      case ">" ->
+          (isOrderedPrimitive(leftExpr) || isOrderedPrimitive(rightExpr))
+              ? new TsAst.Expr.Bin(">", l, r)
+              : new TsAst.Expr.Bin(">", kernel("cmp", l, r), TsAst.num(0));
+      case "<=" ->
+          (isOrderedPrimitive(leftExpr) || isOrderedPrimitive(rightExpr))
+              ? new TsAst.Expr.Bin("<=", l, r)
+              : new TsAst.Expr.Bin("<=", kernel("cmp", l, r), TsAst.num(0));
+      case ">=" ->
+          (isOrderedPrimitive(leftExpr) || isOrderedPrimitive(rightExpr))
+              ? new TsAst.Expr.Bin(">=", l, r)
+              : new TsAst.Expr.Bin(">=", kernel("cmp", l, r), TsAst.num(0));
       case "&&", "||" -> new TsAst.Expr.Bin(op, l, r);
       case "++" -> kernel("append", l, r);
       case "::" -> kernel("cons", l, r);
@@ -1267,7 +1544,7 @@ public final class TsCompiler implements TsTypes.Resolver {
       if (owner != null) {
         return member(owner, name);
       }
-      String canonical = Prelude.defaultUnqualified().get(name);
+      String canonical = DEFAULT_UNQUALIFIED.get(name);
       if (canonical != null) {
         int dot = canonical.lastIndexOf('.');
         return member(canonical.substring(0, dot), canonical.substring(dot + 1));
