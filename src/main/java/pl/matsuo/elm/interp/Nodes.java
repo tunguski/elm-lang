@@ -1,7 +1,10 @@
 package pl.matsuo.elm.interp;
 
+import com.oracle.truffle.api.CompilerDirectives;
 import com.oracle.truffle.api.CompilerDirectives.CompilationFinal;
 import com.oracle.truffle.api.RootCallTarget;
+import com.oracle.truffle.api.nodes.ExplodeLoop;
+import com.oracle.truffle.api.profiles.CountingConditionProfile;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -31,12 +34,13 @@ public final class Nodes {
     }
   }
 
-  /** A (possibly qualified) variable reference. */
+  /** A (possibly qualified) variable reference, with inline caching for immutable globals. */
   public static final class Var extends ElmNode {
     private final String module;
     private final String name;
     private final RuntimeEnv env;
     private final pl.matsuo.elm.error.Position pos;
+    @CompilationFinal private Object cachedGlobal;
 
     public Var(String module, String name, RuntimeEnv env) {
       this(module, name, env, null);
@@ -51,26 +55,55 @@ public final class Nodes {
 
     @Override
     public Object execute(Scope scope) {
-      try {
-        if (module == null) {
-          Object local = scope.lookup(name);
-          if (local != null) {
-            return local;
-          }
-          return env.resolveGlobal(name);
+      if (module == null) {
+        Object local = scope.lookup(name);
+        if (local != null) {
+          return local;
         }
-        return env.resolveQualified(module, name);
+        Object g = cachedGlobal;
+        if (g != null) {
+          return g;
+        }
+        return resolveAndCacheGlobal();
+      }
+      Object g = cachedGlobal;
+      if (g != null) {
+        return g;
+      }
+      return resolveAndCacheQualified();
+    }
+
+    @CompilerDirectives.TruffleBoundary
+    private Object resolveAndCacheGlobal() {
+      try {
+        Object v = env.resolveGlobal(name);
+        CompilerDirectives.transferToInterpreterAndInvalidate();
+        cachedGlobal = v;
+        return v;
       } catch (pl.matsuo.elm.error.ElmRuntimeError e) {
-        throw e.at(pos); // attach the source location of this reference if not already located
+        throw e.at(pos);
+      }
+    }
+
+    @CompilerDirectives.TruffleBoundary
+    private Object resolveAndCacheQualified() {
+      try {
+        Object v = env.resolveQualified(module, name);
+        CompilerDirectives.transferToInterpreterAndInvalidate();
+        cachedGlobal = v;
+        return v;
+      } catch (pl.matsuo.elm.error.ElmRuntimeError e) {
+        throw e.at(pos);
       }
     }
   }
 
-  /** A constructor used as a value, e.g. {@code Nothing} or {@code Just}. */
+  /** A constructor used as a value, e.g. {@code Nothing} or {@code Just} (inline-cached). */
   public static final class Ctor extends ElmNode {
     private final String module;
     private final String name;
     private final RuntimeEnv env;
+    @CompilationFinal private Object cached;
 
     public Ctor(String module, String name, RuntimeEnv env) {
       this.module = module;
@@ -80,21 +113,33 @@ public final class Nodes {
 
     @Override
     public Object execute(Scope scope) {
-      return env.constructorValue(module, name);
+      Object v = cached;
+      if (v != null) {
+        return v;
+      }
+      return resolveAndCache();
+    }
+
+    @CompilerDirectives.TruffleBoundary
+    private Object resolveAndCache() {
+      Object v = env.constructorValue(module, name);
+      CompilerDirectives.transferToInterpreterAndInvalidate();
+      cached = v;
+      return v;
     }
   }
 
   /** An operator used as a value, e.g. {@code (+)}. */
   public static final class OpFunc extends ElmNode {
-    private final String op;
+    @CompilationFinal private final Builtin fn;
 
     public OpFunc(String op) {
-      this.op = op;
+      this.fn = Operators.asFunction(op);
     }
 
     @Override
     public Object execute(Scope scope) {
-      return Operators.asFunction(op);
+      return fn;
     }
   }
 
@@ -106,6 +151,7 @@ public final class Nodes {
     }
 
     @Override
+    @ExplodeLoop
     public Object execute(Scope scope) {
       ElmList result = ElmList.NIL;
       for (int i = items.length - 1; i >= 0; i--) {
@@ -123,6 +169,7 @@ public final class Nodes {
     }
 
     @Override
+    @ExplodeLoop
     public Object execute(Scope scope) {
       Object[] values = new Object[items.length];
       for (int i = 0; i < items.length; i++) {
@@ -133,7 +180,7 @@ public final class Nodes {
   }
 
   public static final class RecordLit extends ElmNode {
-    private final String[] names;
+    @CompilationFinal(dimensions = 1) private final String[] names;
     @Children private final ElmNode[] values;
 
     public RecordLit(String[] names, ElmNode[] values) {
@@ -142,18 +189,19 @@ public final class Nodes {
     }
 
     @Override
+    @ExplodeLoop
     public Object execute(Scope scope) {
-      Map<String, Object> fields = new LinkedHashMap<>();
+      LinkedHashMap<String, Object> fields = new LinkedHashMap<>(names.length * 2);
       for (int i = 0; i < names.length; i++) {
         fields.put(names[i], values[i].execute(scope));
       }
-      return new ElmRecord(fields);
+      return ElmRecord.fromOwned(fields);
     }
   }
 
   public static final class RecordUpdate extends ElmNode {
     @Child private ElmNode base;
-    private final String[] names;
+    @CompilationFinal(dimensions = 1) private final String[] names;
     @Children private final ElmNode[] values;
 
     public RecordUpdate(ElmNode base, String[] names, ElmNode[] values) {
@@ -163,16 +211,25 @@ public final class Nodes {
     }
 
     @Override
+    @ExplodeLoop
     public Object execute(Scope scope) {
       Object b = base.execute(scope);
       if (!(b instanceof ElmRecord rec)) {
-        throw new ElmRuntimeError("Record update on a non-record value");
+        throw nonRecordUpdate();
       }
-      Map<String, Object> updates = new LinkedHashMap<>();
+      if (names.length == 1) {
+        return rec.with(names[0], values[0].execute(scope));
+      }
+      Object[] evaluated = new Object[names.length];
       for (int i = 0; i < names.length; i++) {
-        updates.put(names[i], values[i].execute(scope));
+        evaluated[i] = values[i].execute(scope);
       }
-      return rec.withAll(updates);
+      return rec.withAll(names, evaluated);
+    }
+
+    @CompilerDirectives.TruffleBoundary
+    private static ElmRuntimeError nonRecordUpdate() {
+      return new ElmRuntimeError("Record update on a non-record value");
     }
   }
 
@@ -189,22 +246,27 @@ public final class Nodes {
     public Object execute(Scope scope) {
       Object t = target.execute(scope);
       if (!(t instanceof ElmRecord rec)) {
-        throw new ElmRuntimeError("Field access ." + field + " on a non-record value");
+        throw nonRecordAccess(field);
       }
       return rec.get(field);
+    }
+
+    @CompilerDirectives.TruffleBoundary
+    private static ElmRuntimeError nonRecordAccess(String field) {
+      return new ElmRuntimeError("Field access ." + field + " on a non-record value");
     }
   }
 
   public static final class Accessor extends ElmNode {
-    private final String field;
+    @CompilationFinal private final Builtin fn;
 
     public Accessor(String field) {
-      this.field = field;
+      this.fn = new Builtin("." + field, 1, args -> ((ElmRecord) args[0]).get(field));
     }
 
     @Override
     public Object execute(Scope scope) {
-      return new Builtin("." + field, 1, args -> ((ElmRecord) args[0]).get(field));
+      return fn;
     }
   }
 
@@ -224,6 +286,7 @@ public final class Nodes {
     }
 
     @Override
+    @ExplodeLoop
     public Object execute(Scope scope) {
       Object[] values = new Object[args.length];
       for (int i = 0; i < args.length; i++) {
@@ -313,10 +376,61 @@ public final class Nodes {
     }
   }
 
+  /** Short-circuiting {@code &&}. */
+  public static final class And extends ElmNode {
+    @Child private ElmNode left;
+    @Child private ElmNode right;
+    private final CountingConditionProfile profile = CountingConditionProfile.create();
+
+    public And(ElmNode left, ElmNode right) {
+      this.left = left;
+      this.right = right;
+    }
+
+    @Override
+    public Object execute(Scope scope) {
+      return profile.profile((Boolean) left.execute(scope)) ? right.execute(scope) : Boolean.FALSE;
+    }
+  }
+
+  /** Short-circuiting {@code ||}. */
+  public static final class Or extends ElmNode {
+    @Child private ElmNode left;
+    @Child private ElmNode right;
+    private final CountingConditionProfile profile = CountingConditionProfile.create();
+
+    public Or(ElmNode left, ElmNode right) {
+      this.left = left;
+      this.right = right;
+    }
+
+    @Override
+    public Object execute(Scope scope) {
+      return profile.profile((Boolean) left.execute(scope)) ? Boolean.TRUE : right.execute(scope);
+    }
+  }
+
+  /** Direct list cons {@code head :: tail} (bypasses {@link Operators#binary} switch). */
+  public static final class Cons extends ElmNode {
+    @Child private ElmNode head;
+    @Child private ElmNode tail;
+
+    public Cons(ElmNode head, ElmNode tail) {
+      this.head = head;
+      this.tail = tail;
+    }
+
+    @Override
+    public Object execute(Scope scope) {
+      return ElmList.cons(head.execute(scope), (ElmList) tail.execute(scope));
+    }
+  }
+
   public static final class If extends ElmNode {
     @Child private ElmNode cond;
     @Child private ElmNode thenBranch;
     @Child private ElmNode elseBranch;
+    private final CountingConditionProfile profile = CountingConditionProfile.create();
 
     public If(ElmNode cond, ElmNode thenBranch, ElmNode elseBranch) {
       this.cond = cond;
@@ -326,7 +440,7 @@ public final class Nodes {
 
     @Override
     public Object execute(Scope scope) {
-      return (Boolean) cond.execute(scope)
+      return profile.profile((Boolean) cond.execute(scope))
           ? thenBranch.execute(scope)
           : elseBranch.execute(scope);
     }
@@ -351,7 +465,7 @@ public final class Nodes {
   }
 
   public static final class Let extends ElmNode {
-    private final Pattern[] targets;
+    @CompilationFinal(dimensions = 1) private final Pattern[] targets;
     @Children private final ElmNode[] rhs;
     @Child private ElmNode body;
 
@@ -362,15 +476,21 @@ public final class Nodes {
     }
 
     @Override
+    @ExplodeLoop
     public Object execute(Scope scope) {
       Scope local = scope.child();
       for (int i = 0; i < targets.length; i++) {
         Object value = rhs[i].execute(local);
         if (!PatternMatcher.match(targets[i], value, local)) {
-          throw new ElmRuntimeError("Let binding pattern did not match");
+          throw letMatchError();
         }
       }
       return body.execute(local);
+    }
+
+    @CompilerDirectives.TruffleBoundary
+    private static ElmRuntimeError letMatchError() {
+      return new ElmRuntimeError("Let binding pattern did not match");
     }
   }
 
@@ -380,7 +500,7 @@ public final class Nodes {
    */
   public static final class TailLoop extends ElmNode {
     @Child private ElmNode body;
-    private final Pattern[] params;
+    @CompilationFinal(dimensions = 1) private final Pattern[] params;
 
     public TailLoop(ElmNode body, Pattern[] params) {
       this.body = body;
@@ -395,12 +515,22 @@ public final class Nodes {
         Object result = body.execute(current);
         if (result instanceof TailSignal signal) {
           Scope next = base.child();
-          for (int i = 0; i < params.length; i++) {
-            PatternMatcher.match(params[i], signal.args()[i], next);
-          }
+          rebindParams(signal.args(), next);
           current = next;
         } else {
           return result;
+        }
+      }
+    }
+
+    @ExplodeLoop
+    private void rebindParams(Object[] args, Scope next) {
+      for (int i = 0; i < params.length; i++) {
+        Pattern p = params[i];
+        if (p instanceof Pattern.Var v) {
+          next.bind(v.name(), args[i]);
+        } else {
+          PatternMatcher.match(p, args[i], next);
         }
       }
     }
@@ -415,6 +545,7 @@ public final class Nodes {
     }
 
     @Override
+    @ExplodeLoop
     public Object execute(Scope scope) {
       Object[] values = new Object[args.length];
       for (int i = 0; i < args.length; i++) {
@@ -426,7 +557,7 @@ public final class Nodes {
 
   public static final class Case extends ElmNode {
     @Child private ElmNode scrutinee;
-    private final Pattern[] patterns;
+    @CompilationFinal(dimensions = 1) private final Pattern[] patterns;
     @Children private final ElmNode[] bodies;
     private final pl.matsuo.elm.error.Position pos;
 
@@ -446,6 +577,7 @@ public final class Nodes {
     }
 
     @Override
+    @ExplodeLoop
     public Object execute(Scope scope) {
       Object value = scrutinee.execute(scope);
       // One child frame reused across attempts: a failed branch runs no body, so nothing captures
@@ -457,7 +589,12 @@ public final class Nodes {
           return bodies[i].execute(branch);
         }
       }
-      throw new ElmRuntimeError("Non-exhaustive pattern match on: " + value, pos);
+      throw nonExhaustive(value, pos);
+    }
+
+    @CompilerDirectives.TruffleBoundary
+    private static ElmRuntimeError nonExhaustive(Object value, pl.matsuo.elm.error.Position pos) {
+      return new ElmRuntimeError("Non-exhaustive pattern match on: " + value, pos);
     }
   }
 }

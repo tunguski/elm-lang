@@ -14,6 +14,15 @@ public final class ElmRecord {
     this.fields = new LinkedHashMap<>(fields);
   }
 
+  private ElmRecord(LinkedHashMap<String, Object> owned, boolean trusted) {
+    this.fields = owned;
+  }
+
+  /** Wraps an already-freshly-allocated map owned exclusively by the caller (no defensive copy). */
+  public static ElmRecord fromOwned(LinkedHashMap<String, Object> owned) {
+    return new ElmRecord(owned, true);
+  }
+
   public Object get(String name) {
     return fields.get(name);
   }
@@ -28,16 +37,25 @@ public final class ElmRecord {
 
   /** Returns a copy with {@code name} set to {@code value}. */
   public ElmRecord with(String name, Object value) {
-    Map<String, Object> copy = new LinkedHashMap<>(fields);
+    LinkedHashMap<String, Object> copy = new LinkedHashMap<>(fields);
     copy.put(name, value);
-    return new ElmRecord(copy);
+    return new ElmRecord(copy, true);
   }
 
   /** Returns a copy with all the given updates applied. */
   public ElmRecord withAll(Map<String, Object> updates) {
-    Map<String, Object> copy = new LinkedHashMap<>(fields);
+    LinkedHashMap<String, Object> copy = new LinkedHashMap<>(fields);
     copy.putAll(updates);
-    return new ElmRecord(copy);
+    return new ElmRecord(copy, true);
+  }
+
+  /** Returns a copy with parallel name/value arrays applied directly (no intermediate update map). */
+  public ElmRecord withAll(String[] names, Object[] values) {
+    LinkedHashMap<String, Object> copy = new LinkedHashMap<>(fields);
+    for (int i = 0; i < names.length; i++) {
+      copy.put(names[i], values[i]);
+    }
+    return new ElmRecord(copy, true);
   }
 
   @Override

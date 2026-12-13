@@ -9,6 +9,13 @@ import java.util.Arrays;
  */
 public record ElmData(String ctor, Object[] args) {
 
+  /** Shared empty argument array for nullary constructors (avoids per-eval empty array alloc). */
+  public static final Object[] EMPTY_ARGS = new Object[0];
+
+  public static ElmData of(String ctor) {
+    return new ElmData(ctor, EMPTY_ARGS);
+  }
+
   public Object arg(int i) {
     return args[i];
   }

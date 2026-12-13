@@ -34,7 +34,7 @@ public final class Compiler {
           new Nodes.Const(floatLiterals.contains(i) ? (Object) (double) i.value() : (Object) i.value());
       case Expr.FloatLit f -> new Nodes.Const(f.value());
       case Expr.StrLit s -> new Nodes.Const(s.value());
-      case Expr.CharLit c -> new Nodes.Const(new ElmChar(c.codePoint()));
+      case Expr.CharLit c -> new Nodes.Const(ElmChar.of(c.codePoint()));
       case Expr.Shader s ->
           new Nodes.Const(new pl.matsuo.elm.runtime.ElmData("$Shader", new Object[] {s.source()}));
       case Expr.Unit ignored -> new Nodes.Const(ElmUnit.INSTANCE);
@@ -42,14 +42,19 @@ public final class Compiler {
       case Expr.Ctor c -> new Nodes.Ctor(c.module(), c.name(), env);
       case Expr.OpFunc o ->
           Operators.isBuiltin(o.op())
-              ? new Nodes.OpFunc(o.op())
+              ? new Nodes.Const(Operators.asFunction(o.op()))
               : new Nodes.Var(null, o.op(), env, o.pos()); // (op) as a value -> its defining function
       case Expr.ListLit l -> new Nodes.ListLit(compileAll(l.items()));
       case Expr.Tuple t -> new Nodes.TupleLit(compileAll(t.items()));
       case Expr.Record r -> compileRecord(r);
       case Expr.RecordUpdate u -> compileRecordUpdate(u);
       case Expr.RecordAccess a -> new Nodes.Access(compile(a.target()), a.field());
-      case Expr.Accessor a -> new Nodes.Accessor(a.field());
+      case Expr.Accessor a -> {
+        String field = a.field();
+        yield new Nodes.Const(
+            new pl.matsuo.elm.runtime.Builtin(
+                "." + field, 1, args -> ((pl.matsuo.elm.runtime.ElmRecord) args[0]).get(field)));
+      }
       case Expr.FieldLens fl ->
           throw new IllegalStateException(
               "Field lens '#" + fl.field() + "' must be elaborated before compilation");
@@ -57,13 +62,7 @@ public final class Compiler {
           throw new IllegalStateException(
               "Derive '" + d.protocolName() + "' must be elaborated before compilation");
       case Expr.App app -> compileApp(app);
-      case Expr.BinOp b ->
-          Operators.isBuiltin(b.op())
-              ? new Nodes.BinOp(b.op(), compile(b.left()), compile(b.right()))
-              // A user/package-defined operator: `a op b` is the function `(op)` applied to a and b.
-              : new Nodes.App(
-                  new Nodes.App(new Nodes.Var(null, b.op(), env, b.pos()), compile(b.left())),
-                  compile(b.right()));
+      case Expr.BinOp b -> compileBinOp(b);
       case Expr.Negate n -> new Nodes.Negate(compile(n.operand()));
       case Expr.If iff ->
           new Nodes.If(compile(iff.cond()), compile(iff.thenBranch()), compile(iff.elseBranch()));
@@ -79,6 +78,30 @@ public final class Compiler {
    * one), skipping the curried {@link pl.matsuo.elm.runtime.PartialApp} chain. Anything else falls
    * back to one-argument-at-a-time application.
    */
+  private ElmNode compileBinOp(Expr.BinOp b) {
+    String op = b.op();
+    if (op.equals("|>")) {
+      return compileApp(new Expr.App(b.right(), b.left(), b.pos()));
+    }
+    if (op.equals("<|")) {
+      return compileApp(new Expr.App(b.left(), b.right(), b.pos()));
+    }
+    if (op.equals("&&")) {
+      return new Nodes.And(compile(b.left()), compile(b.right()));
+    }
+    if (op.equals("||")) {
+      return new Nodes.Or(compile(b.left()), compile(b.right()));
+    }
+    if (op.equals("::")) {
+      return new Nodes.Cons(compile(b.left()), compile(b.right()));
+    }
+    return Operators.isBuiltin(op)
+        ? new Nodes.BinOp(op, compile(b.left()), compile(b.right()))
+        : new Nodes.App(
+            new Nodes.App(new Nodes.Var(null, op, env, b.pos()), compile(b.left())),
+            compile(b.right()));
+  }
+
   private ElmNode compileApp(Expr.App app) {
     List<Expr> args = new java.util.ArrayList<>();
     Expr cur = app;
@@ -154,8 +177,13 @@ public final class Compiler {
   private Nodes.Lambda compileFunction(
       List<Pattern> params, Expr body, String debugName, String selfName) {
     ElmNode bodyNode;
-    if (selfName != null) {
-      bodyNode = new Nodes.TailLoop(compileTail(body, selfName, params.size()), params.toArray(new Pattern[0]));
+    if (selfName != null && !paramsBind(params, selfName)) {
+      boolean[] hasTail = {false};
+      ElmNode compiled = compileTail(body, selfName, params.size(), hasTail);
+      bodyNode =
+          hasTail[0]
+              ? new Nodes.TailLoop(compiled, params.toArray(new Pattern[0]))
+              : compiled;
     } else {
       bodyNode = compile(body);
     }
@@ -163,24 +191,55 @@ public final class Compiler {
     return new Nodes.Lambda(debugName, target, params);
   }
 
+  private static boolean paramsBind(List<Pattern> params, String name) {
+    for (Pattern p : params) {
+      if (patternBinds(p, name)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static boolean patternBinds(Pattern p, String name) {
+    return switch (p) {
+      case Pattern.Var v -> v.name().equals(name);
+      case Pattern.Alias a -> a.name().equals(name) || patternBinds(a.pattern(), name);
+      case Pattern.Cons c -> patternBinds(c.head(), name) || patternBinds(c.tail(), name);
+      case Pattern.Tuple t -> t.items().stream().anyMatch(x -> patternBinds(x, name));
+      case Pattern.ListPat l -> l.items().stream().anyMatch(x -> patternBinds(x, name));
+      case Pattern.Ctor c -> c.args().stream().anyMatch(x -> patternBinds(x, name));
+      case Pattern.RecordPat r -> r.fields().contains(name);
+      default -> false;
+    };
+  }
+
   /**
    * Compiles {@code e} in tail position: a saturated call to {@code self} becomes a {@link
    * Nodes.SelfTailCall}; if/case/let recurse into their tail sub-expressions; anything else is a
    * normal (non-tail) expression.
    */
-  private ElmNode compileTail(Expr e, String self, int arity) {
+  private ElmNode compileTail(Expr e, String self, int arity, boolean[] hasTail) {
+    if (e instanceof Expr.BinOp b) {
+      if (b.op().equals("|>")) {
+        return compileTail(new Expr.App(b.right(), b.left(), b.pos()), self, arity, hasTail);
+      }
+      if (b.op().equals("<|")) {
+        return compileTail(new Expr.App(b.left(), b.right(), b.pos()), self, arity, hasTail);
+      }
+    }
     Expr[] selfArgs = saturatedSelfCall(e, self, arity);
     if (selfArgs != null) {
+      hasTail[0] = true;
       return new Nodes.SelfTailCall(compileAll(java.util.Arrays.asList(selfArgs)));
     }
     return switch (e) {
       case Expr.If iff ->
           new Nodes.If(
               compile(iff.cond()),
-              compileTail(iff.thenBranch(), self, arity),
-              compileTail(iff.elseBranch(), self, arity));
-      case Expr.Let let -> compileLetTail(let, self, arity);
-      case Expr.Case c -> compileCaseTail(c, self, arity);
+              compileTail(iff.thenBranch(), self, arity, hasTail),
+              compileTail(iff.elseBranch(), self, arity, hasTail));
+      case Expr.Let let -> compileLetTail(let, self, arity, hasTail);
+      case Expr.Case c -> compileCaseTail(c, self, arity, hasTail);
       default -> compile(e);
     };
   }
@@ -202,16 +261,28 @@ public final class Compiler {
     return null;
   }
 
-  private ElmNode compileLetTail(Expr.Let let, String self, int arity) {
-    return buildLet(let, compileTail(let.body(), self, arity));
+  private ElmNode compileLetTail(Expr.Let let, String self, int arity, boolean[] hasTail) {
+    boolean shadowed = false;
+    for (Decl d : let.defs()) {
+      if ((d instanceof Decl.Value v && v.name().equals(self))
+          || (d instanceof Decl.Destructure de && patternBinds(de.pattern(), self))) {
+        shadowed = true;
+        break;
+      }
+    }
+    ElmNode bodyNode = shadowed ? compile(let.body()) : compileTail(let.body(), self, arity, hasTail);
+    return buildLet(let, bodyNode);
   }
 
-  private ElmNode compileCaseTail(Expr.Case c, String self, int arity) {
+  private ElmNode compileCaseTail(Expr.Case c, String self, int arity, boolean[] hasTail) {
     Pattern[] patterns = new Pattern[c.branches().size()];
     ElmNode[] bodies = new ElmNode[c.branches().size()];
     for (int i = 0; i < patterns.length; i++) {
       patterns[i] = c.branches().get(i).pattern();
-      bodies[i] = compileTail(c.branches().get(i).body(), self, arity);
+      bodies[i] =
+          patternBinds(patterns[i], self)
+              ? compile(c.branches().get(i).body())
+              : compileTail(c.branches().get(i).body(), self, arity, hasTail);
     }
     return new Nodes.Case(compile(c.scrutinee()), patterns, bodies, c.pos());
   }

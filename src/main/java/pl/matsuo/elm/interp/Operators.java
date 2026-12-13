@@ -48,8 +48,26 @@ public final class Operators {
     };
   }
 
-  /** Returns a callable value for an operator used as a function, e.g. {@code (+)}. */
+  private static final java.util.Map<String, Builtin> OP_FUNCTIONS = initOpFunctions();
+
+  private static java.util.Map<String, Builtin> initOpFunctions() {
+    java.util.Map<String, Builtin> map = new java.util.HashMap<>();
+    String[] ops = {
+      "+", "-", "*", "^", "/", "//", "==", "/=", "<", ">", "<=", ">=",
+      "&&", "||", "++", "::", "|>", "<|", "<<", ">>"
+    };
+    for (String op : ops) {
+      map.put(op, new Builtin("(" + op + ")", 2, args -> binary(op, args[0], args[1])));
+    }
+    return java.util.Map.copyOf(map);
+  }
+
+  /** Returns a cached callable value for an operator used as a function, e.g. {@code (+)}. */
   public static Builtin asFunction(String op) {
+    Builtin cached = OP_FUNCTIONS.get(op);
+    if (cached != null) {
+      return cached;
+    }
     return new Builtin("(" + op + ")", 2, args -> binary(op, args[0], args[1]));
   }
 
@@ -103,17 +121,38 @@ public final class Operators {
     if (a instanceof ElmList.Nil) {
       return b;
     }
-    ElmList.Cons c = (ElmList.Cons) a;
-    return ElmList.cons(c.head(), concat(c.tail(), b));
+    if (b instanceof ElmList.Nil) {
+      return a;
+    }
+    // Iterative: reverse `a` onto a temporary stack/list, then cons onto `b` (no Java recursion).
+    ElmList rev = ElmList.NIL;
+    ElmList cur = a;
+    while (cur instanceof ElmList.Cons c) {
+      rev = ElmList.cons(c.head(), rev);
+      cur = c.tail();
+    }
+    ElmList out = b;
+    while (rev instanceof ElmList.Cons c) {
+      out = ElmList.cons(c.head(), out);
+      rev = c.tail();
+    }
+    return out;
   }
 
   // --- comparison & equality --------------------------------------------
 
   public static boolean equals(Object l, Object r) {
-    if (isNumber(l) && isNumber(r)) {
-      if (l instanceof Long a && r instanceof Long b) {
-        return a.longValue() == b.longValue();
+    if (l instanceof Long a && r instanceof Long b) {
+      return a.longValue() == b.longValue();
+    }
+    if (l == r && !(l instanceof Double)) {
+      // Identity fast path (safe for non-Double values; NaN == NaN must stay false).
+      if (l instanceof String || l instanceof Boolean || l instanceof ElmChar
+          || l instanceof pl.matsuo.elm.runtime.ElmUnit || l instanceof ElmList.Nil) {
+        return true;
       }
+    }
+    if (isNumber(l) && isNumber(r)) {
       return toDouble(l) == toDouble(r);
     }
     // Structural equality must coerce numbers nested ANYWHERE: the same Float value can be a Long on
@@ -164,7 +203,8 @@ public final class Operators {
         return false;
       }
       for (var e : a.fields().entrySet()) {
-        if (!bf.containsKey(e.getKey()) || !equals(e.getValue(), bf.get(e.getKey()))) {
+        Object bv = bf.get(e.getKey());
+        if (bv == null || !equals(e.getValue(), bv)) {
           return false;
         }
       }

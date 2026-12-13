@@ -85,258 +85,378 @@ final class PreludeCore {
 
   // --- List --------------------------------------------------------------
 
+  private static final java.util.regex.Pattern WHITESPACE = java.util.regex.Pattern.compile("\\s+");
+
+  private static ElmList reverseList(ElmList xs) {
+    ElmList out = ElmList.NIL;
+    for (ElmList cur = xs; cur instanceof ElmList.Cons c; cur = c.tail()) {
+      out = ElmList.cons(c.head(), out);
+    }
+    return out;
+  }
+
   static void registerList() {
     fn("List.map", 2, a -> {
-      List<Object> out = new ArrayList<>();
-      for (Object x : javaList(a[1])) {
-        out.add(Apply.apply(a[0], x));
+      Object f = a[0];
+      ElmList rev = ElmList.NIL;
+      for (ElmList cur = (ElmList) a[1]; cur instanceof ElmList.Cons c; cur = c.tail()) {
+        rev = ElmList.cons(Apply.apply(f, c.head()), rev);
       }
-      return ElmList.fromJava(out);
+      return reverseList(rev);
     });
     fn("List.indexedMap", 2, a -> {
-      List<Object> in = javaList(a[1]);
-      List<Object> out = new ArrayList<>();
-      for (int i = 0; i < in.size(); i++) {
-        out.add(Apply.applyAll(a[0], (long) i, in.get(i)));
+      Object f = a[0];
+      ElmList rev = ElmList.NIL;
+      long i = 0;
+      for (ElmList cur = (ElmList) a[1]; cur instanceof ElmList.Cons c; cur = c.tail()) {
+        rev = ElmList.cons(Apply.apply2(f, i++, c.head()), rev);
       }
-      return ElmList.fromJava(out);
+      return reverseList(rev);
     });
     fn("List.filter", 2, a -> {
-      List<Object> out = new ArrayList<>();
-      for (Object x : javaList(a[1])) {
-        if ((Boolean) Apply.apply(a[0], x)) {
-          out.add(x);
+      Object pred = a[0];
+      ElmList rev = ElmList.NIL;
+      for (ElmList cur = (ElmList) a[1]; cur instanceof ElmList.Cons c; cur = c.tail()) {
+        if ((Boolean) Apply.apply(pred, c.head())) {
+          rev = ElmList.cons(c.head(), rev);
         }
       }
-      return ElmList.fromJava(out);
+      return reverseList(rev);
     });
     fn("List.filterMap", 2, a -> {
-      List<Object> out = new ArrayList<>();
-      for (Object x : javaList(a[1])) {
-        Object r = Apply.apply(a[0], x);
+      Object f = a[0];
+      ElmList rev = ElmList.NIL;
+      for (ElmList cur = (ElmList) a[1]; cur instanceof ElmList.Cons c; cur = c.tail()) {
+        Object r = Apply.apply(f, c.head());
         if (r instanceof ElmData d && d.ctor().equals("Just")) {
-          out.add(d.arg(0));
+          rev = ElmList.cons(d.arg(0), rev);
         }
       }
-      return ElmList.fromJava(out);
+      return reverseList(rev);
     });
     fn("List.partition", 2, a -> {
-      List<Object> yes = new ArrayList<>();
-      List<Object> no = new ArrayList<>();
-      for (Object x : javaList(a[1])) {
-        ((Boolean) Apply.apply(a[0], x) ? yes : no).add(x);
+      Object pred = a[0];
+      ElmList yes = ElmList.NIL;
+      ElmList no = ElmList.NIL;
+      for (ElmList cur = (ElmList) a[1]; cur instanceof ElmList.Cons c; cur = c.tail()) {
+        if ((Boolean) Apply.apply(pred, c.head())) {
+          yes = ElmList.cons(c.head(), yes);
+        } else {
+          no = ElmList.cons(c.head(), no);
+        }
       }
-      return new ElmTuple(new Object[] {ElmList.fromJava(yes), ElmList.fromJava(no)});
+      return new ElmTuple(new Object[] {reverseList(yes), reverseList(no)});
     });
     fn("List.unzip", 1, a -> {
-      List<Object> firsts = new ArrayList<>();
-      List<Object> seconds = new ArrayList<>();
-      for (Object pair : javaList(a[0])) {
-        ElmTuple t = (ElmTuple) pair;
-        firsts.add(t.get(0));
-        seconds.add(t.get(1));
+      ElmList firsts = ElmList.NIL;
+      ElmList seconds = ElmList.NIL;
+      for (ElmList cur = (ElmList) a[0]; cur instanceof ElmList.Cons c; cur = c.tail()) {
+        ElmTuple t = (ElmTuple) c.head();
+        firsts = ElmList.cons(t.get(0), firsts);
+        seconds = ElmList.cons(t.get(1), seconds);
       }
-      return new ElmTuple(new Object[] {ElmList.fromJava(firsts), ElmList.fromJava(seconds)});
+      return new ElmTuple(new Object[] {reverseList(firsts), reverseList(seconds)});
     });
     fn("List.unzip3", 1, a -> {
-      List<Object> as = new ArrayList<>();
-      List<Object> bs = new ArrayList<>();
-      List<Object> cs = new ArrayList<>();
-      for (Object triple : javaList(a[0])) {
-        ElmTuple t = (ElmTuple) triple;
-        as.add(t.get(0));
-        bs.add(t.get(1));
-        cs.add(t.get(2));
+      ElmList as = ElmList.NIL;
+      ElmList bs = ElmList.NIL;
+      ElmList cs = ElmList.NIL;
+      for (ElmList cur = (ElmList) a[0]; cur instanceof ElmList.Cons c; cur = c.tail()) {
+        ElmTuple t = (ElmTuple) c.head();
+        as = ElmList.cons(t.get(0), as);
+        bs = ElmList.cons(t.get(1), bs);
+        cs = ElmList.cons(t.get(2), cs);
       }
-      return new ElmTuple(
-          new Object[] {ElmList.fromJava(as), ElmList.fromJava(bs), ElmList.fromJava(cs)});
+      return new ElmTuple(new Object[] {reverseList(as), reverseList(bs), reverseList(cs)});
     });
     fn("List.intersperse", 2, a -> {
-      List<Object> out = new ArrayList<>();
+      Object sep = a[0];
+      ElmList rev = ElmList.NIL;
       boolean first = true;
-      for (Object x : javaList(a[1])) {
+      for (ElmList cur = (ElmList) a[1]; cur instanceof ElmList.Cons c; cur = c.tail()) {
         if (!first) {
-          out.add(a[0]);
+          rev = ElmList.cons(sep, rev);
         }
-        out.add(x);
+        rev = ElmList.cons(c.head(), rev);
         first = false;
       }
-      return ElmList.fromJava(out);
+      return reverseList(rev);
     });
     fn("List.foldl", 3, a -> {
+      Object f = a[0];
       Object acc = a[1];
-      for (Object x : javaList(a[2])) {
-        acc = Apply.applyAll(a[0], x, acc);
+      for (ElmList cur = (ElmList) a[2]; cur instanceof ElmList.Cons c; cur = c.tail()) {
+        acc = Apply.apply2(f, c.head(), acc);
       }
       return acc;
     });
     fn("List.foldr", 3, a -> {
+      Object f = a[0];
       List<Object> in = javaList(a[2]);
       Object acc = a[1];
       for (int i = in.size() - 1; i >= 0; i--) {
-        acc = Apply.applyAll(a[0], in.get(i), acc);
+        acc = Apply.apply2(f, in.get(i), acc);
       }
       return acc;
     });
-    fn("List.length", 1, a -> (long) javaList(a[0]).size());
-    fn("List.reverse", 1, a -> {
-      List<Object> in = new ArrayList<>(javaList(a[0]));
-      java.util.Collections.reverse(in);
-      return ElmList.fromJava(in);
+    fn("List.length", 1, a -> {
+      long count = 0;
+      for (ElmList cur = (ElmList) a[0]; cur instanceof ElmList.Cons c; cur = c.tail()) {
+        count++;
+      }
+      return count;
     });
+    fn("List.reverse", 1, a -> reverseList((ElmList) a[0]));
     fn("List.member", 2, a -> {
-      for (Object x : javaList(a[1])) {
-        if (Operators.equals(a[0], x)) {
+      Object target = a[0];
+      for (ElmList cur = (ElmList) a[1]; cur instanceof ElmList.Cons c; cur = c.tail()) {
+        if (Operators.equals(target, c.head())) {
           return true;
         }
       }
       return false;
     });
     fn("List.all", 2, a -> {
-      for (Object x : javaList(a[1])) {
-        if (!(Boolean) Apply.apply(a[0], x)) {
+      Object pred = a[0];
+      for (ElmList cur = (ElmList) a[1]; cur instanceof ElmList.Cons c; cur = c.tail()) {
+        if (!(Boolean) Apply.apply(pred, c.head())) {
           return false;
         }
       }
       return true;
     });
     fn("List.any", 2, a -> {
-      for (Object x : javaList(a[1])) {
-        if ((Boolean) Apply.apply(a[0], x)) {
+      Object pred = a[0];
+      for (ElmList cur = (ElmList) a[1]; cur instanceof ElmList.Cons c; cur = c.tail()) {
+        if ((Boolean) Apply.apply(pred, c.head())) {
           return true;
         }
       }
       return false;
     });
-    fn("List.sum", 1, a -> reduceNum(javaList(a[0]), "+"));
-    fn("List.product", 1, a -> reduceNum(javaList(a[0]), "*"));
-    fn("List.maximum", 1, a -> reduceMaybe(javaList(a[0]), true));
-    fn("List.minimum", 1, a -> reduceMaybe(javaList(a[0]), false));
+    fn("List.sum", 1, a -> reduceSum((ElmList) a[0]));
+    fn("List.product", 1, a -> reduceProduct((ElmList) a[0]));
+    fn("List.maximum", 1, a -> reduceMaybe((ElmList) a[0], true));
+    fn("List.minimum", 1, a -> reduceMaybe((ElmList) a[0], false));
     fn("List.append", 2, a -> Operators.binary("++", a[0], a[1]));
     fn("List.concat", 1, a -> {
-      List<Object> out = new ArrayList<>();
-      for (Object sub : javaList(a[0])) {
-        out.addAll(javaList(sub));
+      ElmList rev = ElmList.NIL;
+      for (ElmList outer = (ElmList) a[0]; outer instanceof ElmList.Cons oc; outer = oc.tail()) {
+        for (ElmList inner = (ElmList) oc.head(); inner instanceof ElmList.Cons ic; inner = ic.tail()) {
+          rev = ElmList.cons(ic.head(), rev);
+        }
       }
-      return ElmList.fromJava(out);
+      return reverseList(rev);
     });
     fn("List.concatMap", 2, a -> {
-      List<Object> out = new ArrayList<>();
-      for (Object x : javaList(a[1])) {
-        out.addAll(javaList(Apply.apply(a[0], x)));
+      Object f = a[0];
+      ElmList rev = ElmList.NIL;
+      for (ElmList outer = (ElmList) a[1]; outer instanceof ElmList.Cons oc; outer = oc.tail()) {
+        for (ElmList inner = (ElmList) Apply.apply(f, oc.head());
+            inner instanceof ElmList.Cons ic;
+            inner = ic.tail()) {
+          rev = ElmList.cons(ic.head(), rev);
+        }
       }
-      return ElmList.fromJava(out);
+      return reverseList(rev);
     });
     fn("List.range", 2, a -> {
       long lo = Operators.asLong(a[0]);
       long hi = Operators.asLong(a[1]);
-      List<Object> out = new ArrayList<>();
-      for (long i = lo; i <= hi; i++) {
-        out.add(i);
+      ElmList out = ElmList.NIL;
+      for (long i = hi; i >= lo; i--) {
+        out = ElmList.cons(i, out);
       }
-      return ElmList.fromJava(out);
+      return out;
     });
     fn("List.head", 1, a -> a[0] instanceof ElmList.Cons c ? just(c.head()) : NOTHING);
     fn("List.tail", 1, a -> a[0] instanceof ElmList.Cons c ? just(c.tail()) : NOTHING);
     fn("List.isEmpty", 1, a -> ((ElmList) a[0]).isEmpty());
     fn("List.take", 2, a -> {
       long n = Operators.asLong(a[0]);
-      List<Object> in = javaList(a[1]);
-      return ElmList.fromJava(in.subList(0, (int) Math.max(0, Math.min(n, in.size()))));
+      if (n <= 0) {
+        return ElmList.NIL;
+      }
+      ElmList rev = ElmList.NIL;
+      ElmList cur = (ElmList) a[1];
+      for (long i = 0; i < n && cur instanceof ElmList.Cons c; i++, cur = c.tail()) {
+        rev = ElmList.cons(c.head(), rev);
+      }
+      return reverseList(rev);
     });
     fn("List.drop", 2, a -> {
       long n = Operators.asLong(a[0]);
-      List<Object> in = javaList(a[1]);
-      return ElmList.fromJava(in.subList((int) Math.max(0, Math.min(n, in.size())), in.size()));
+      ElmList cur = (ElmList) a[1];
+      for (long i = 0; i < n && cur instanceof ElmList.Cons c; i++) {
+        cur = c.tail();
+      }
+      return cur;
     });
     fn("List.singleton", 1, a -> ElmList.cons(a[0], ElmList.NIL));
     fn("List.repeat", 2, a -> {
       long n = Operators.asLong(a[0]);
-      List<Object> out = new ArrayList<>();
+      Object val = a[1];
+      ElmList out = ElmList.NIL;
       for (long i = 0; i < n; i++) {
-        out.add(a[1]);
+        out = ElmList.cons(val, out);
       }
-      return ElmList.fromJava(out);
+      return out;
     });
     fn("List.map2", 3, a -> {
-      List<Object> xs = javaList(a[1]);
-      List<Object> ys = javaList(a[2]);
-      List<Object> out = new ArrayList<>();
-      for (int i = 0; i < Math.min(xs.size(), ys.size()); i++) {
-        out.add(Apply.applyAll(a[0], xs.get(i), ys.get(i)));
+      Object f = a[0];
+      ElmList xs = (ElmList) a[1];
+      ElmList ys = (ElmList) a[2];
+      ElmList rev = ElmList.NIL;
+      while (xs instanceof ElmList.Cons cx && ys instanceof ElmList.Cons cy) {
+        rev = ElmList.cons(Apply.apply2(f, cx.head(), cy.head()), rev);
+        xs = cx.tail();
+        ys = cy.tail();
       }
-      return ElmList.fromJava(out);
+      return reverseList(rev);
     });
     fn("List.map3", 4, a -> {
-      List<Object> xs = javaList(a[1]);
-      List<Object> ys = javaList(a[2]);
-      List<Object> zs = javaList(a[3]);
-      int n = Math.min(xs.size(), Math.min(ys.size(), zs.size()));
-      List<Object> out = new ArrayList<>();
-      for (int i = 0; i < n; i++) {
-        out.add(Apply.applyAll(a[0], xs.get(i), ys.get(i), zs.get(i)));
+      Object f = a[0];
+      ElmList xs = (ElmList) a[1];
+      ElmList ys = (ElmList) a[2];
+      ElmList zs = (ElmList) a[3];
+      ElmList rev = ElmList.NIL;
+      while (xs instanceof ElmList.Cons cx
+          && ys instanceof ElmList.Cons cy
+          && zs instanceof ElmList.Cons cz) {
+        rev = ElmList.cons(Apply.apply3(f, cx.head(), cy.head(), cz.head()), rev);
+        xs = cx.tail();
+        ys = cy.tail();
+        zs = cz.tail();
       }
-      return ElmList.fromJava(out);
+      return reverseList(rev);
     });
     fn("List.map4", 5, a -> {
-      List<Object> w = javaList(a[1]);
-      List<Object> x = javaList(a[2]);
-      List<Object> y = javaList(a[3]);
-      List<Object> z = javaList(a[4]);
-      int n = Math.min(Math.min(w.size(), x.size()), Math.min(y.size(), z.size()));
-      List<Object> out = new ArrayList<>();
-      for (int i = 0; i < n; i++) {
-        out.add(Apply.applyAll(a[0], w.get(i), x.get(i), y.get(i), z.get(i)));
+      Object f = a[0];
+      ElmList w = (ElmList) a[1];
+      ElmList x = (ElmList) a[2];
+      ElmList y = (ElmList) a[3];
+      ElmList z = (ElmList) a[4];
+      ElmList rev = ElmList.NIL;
+      while (w instanceof ElmList.Cons cw
+          && x instanceof ElmList.Cons cx
+          && y instanceof ElmList.Cons cy
+          && z instanceof ElmList.Cons cz) {
+        rev = ElmList.cons(Apply.applyAll(f, cw.head(), cx.head(), cy.head(), cz.head()), rev);
+        w = cw.tail();
+        x = cx.tail();
+        y = cy.tail();
+        z = cz.tail();
       }
-      return ElmList.fromJava(out);
+      return reverseList(rev);
     });
     fn("List.map5", 6, a -> {
-      List<Object> v = javaList(a[1]);
-      List<Object> w = javaList(a[2]);
-      List<Object> x = javaList(a[3]);
-      List<Object> y = javaList(a[4]);
-      List<Object> z = javaList(a[5]);
-      int n =
-          Math.min(v.size(), Math.min(Math.min(w.size(), x.size()), Math.min(y.size(), z.size())));
-      List<Object> out = new ArrayList<>();
-      for (int i = 0; i < n; i++) {
-        out.add(Apply.applyAll(a[0], v.get(i), w.get(i), x.get(i), y.get(i), z.get(i)));
+      Object f = a[0];
+      ElmList v = (ElmList) a[1];
+      ElmList w = (ElmList) a[2];
+      ElmList x = (ElmList) a[3];
+      ElmList y = (ElmList) a[4];
+      ElmList z = (ElmList) a[5];
+      ElmList rev = ElmList.NIL;
+      while (v instanceof ElmList.Cons cv
+          && w instanceof ElmList.Cons cw
+          && x instanceof ElmList.Cons cx
+          && y instanceof ElmList.Cons cy
+          && z instanceof ElmList.Cons cz) {
+        rev = ElmList.cons(
+            Apply.applyAll(f, cv.head(), cw.head(), cx.head(), cy.head(), cz.head()), rev);
+        v = cv.tail();
+        w = cw.tail();
+        x = cx.tail();
+        y = cy.tail();
+        z = cz.tail();
       }
-      return ElmList.fromJava(out);
+      return reverseList(rev);
     });
     fn("List.sort", 1, a -> {
-      List<Object> in = new ArrayList<>(javaList(a[0]));
+      List<Object> in = javaList(a[0]);
       in.sort(Operators::compareValues);
       return ElmList.fromJava(in);
     });
     fn("List.sortBy", 2, a -> {
-      List<Object> in = new ArrayList<>(javaList(a[1]));
-      in.sort((x, y) -> Operators.compareValues(Apply.apply(a[0], x), Apply.apply(a[0], y)));
-      return ElmList.fromJava(in);
+      // Schwartzian transform: evaluate the key function O(N) times instead of O(N log N).
+      Object keyFn = a[0];
+      List<Object> items = javaList(a[1]);
+      int n = items.size();
+      if (n <= 1) {
+        return a[1];
+      }
+      record Keyed(Object key, Object value) {}
+      Keyed[] keyed = new Keyed[n];
+      for (int i = 0; i < n; i++) {
+        Object v = items.get(i);
+        keyed[i] = new Keyed(Apply.apply(keyFn, v), v);
+      }
+      java.util.Arrays.sort(keyed, (x, y) -> Operators.compareValues(x.key, y.key));
+      ElmList out = ElmList.NIL;
+      for (int i = n - 1; i >= 0; i--) {
+        out = ElmList.cons(keyed[i].value, out);
+      }
+      return out;
     });
     fn("List.sortWith", 2, a -> {
-      List<Object> in = new ArrayList<>(javaList(a[1]));
-      in.sort((x, y) -> orderingToInt(Apply.applyAll(a[0], x, y)));
+      Object cmp = a[0];
+      List<Object> in = javaList(a[1]);
+      in.sort((x, y) -> orderingToInt(Apply.apply2(cmp, x, y)));
       return ElmList.fromJava(in);
     });
   }
 
-  private static Object reduceNum(List<Object> xs, String op) {
-    Object acc = op.equals("+") ? (Long) 0L : (Long) 1L;
-    for (Object x : xs) {
-      acc = Operators.binary(op, acc, x);
+  private static Object reduceSum(ElmList xs) {
+    long lacc = 0L;
+    ElmList cur = xs;
+    while (cur instanceof ElmList.Cons c) {
+      Object h = c.head();
+      if (h instanceof Long l) {
+        lacc += l;
+        cur = c.tail();
+      } else {
+        double dacc = lacc + Operators.toDouble(h);
+        cur = c.tail();
+        while (cur instanceof ElmList.Cons c2) {
+          dacc += Operators.toDouble(c2.head());
+          cur = c2.tail();
+        }
+        return dacc;
+      }
     }
-    return acc;
+    return lacc;
   }
 
-  private static Object reduceMaybe(List<Object> xs, boolean max) {
-    if (xs.isEmpty()) {
+  private static Object reduceProduct(ElmList xs) {
+    long lacc = 1L;
+    ElmList cur = xs;
+    while (cur instanceof ElmList.Cons c) {
+      Object h = c.head();
+      if (h instanceof Long l) {
+        lacc *= l;
+        cur = c.tail();
+      } else {
+        double dacc = lacc * Operators.toDouble(h);
+        cur = c.tail();
+        while (cur instanceof ElmList.Cons c2) {
+          dacc *= Operators.toDouble(c2.head());
+          cur = c2.tail();
+        }
+        return dacc;
+      }
+    }
+    return lacc;
+  }
+
+  private static Object reduceMaybe(ElmList xs, boolean max) {
+    if (!(xs instanceof ElmList.Cons first)) {
       return NOTHING;
     }
-    Object best = xs.get(0);
-    for (Object x : xs) {
-      int c = Operators.compareValues(x, best);
-      if (max ? c > 0 : c < 0) {
+    Object best = first.head();
+    for (ElmList cur = first.tail(); cur instanceof ElmList.Cons c; cur = c.tail()) {
+      Object x = c.head();
+      int cmp = Operators.compareValues(x, best);
+      if (max ? cmp > 0 : cmp < 0) {
         best = x;
       }
     }
@@ -360,19 +480,21 @@ final class PreludeCore {
     fn("String.append", 2, a -> (String) a[0] + a[1]);
     fn("String.concat", 1, a -> {
       StringBuilder sb = new StringBuilder();
-      for (Object s : javaList(a[0])) {
-        sb.append((String) s);
+      for (ElmList cur = (ElmList) a[0]; cur instanceof ElmList.Cons c; cur = c.tail()) {
+        sb.append((String) c.head());
       }
       return sb.toString();
     });
     fn("String.join", 2, a -> {
-      List<Object> parts = javaList(a[1]);
+      String sep = (String) a[0];
       StringBuilder sb = new StringBuilder();
-      for (int i = 0; i < parts.size(); i++) {
-        if (i > 0) {
-          sb.append((String) a[0]);
+      boolean first = true;
+      for (ElmList cur = (ElmList) a[1]; cur instanceof ElmList.Cons c; cur = c.tail()) {
+        if (!first) {
+          sb.append(sep);
         }
-        sb.append((String) parts.get(i));
+        sb.append((String) c.head());
+        first = false;
       }
       return sb.toString();
     });
@@ -397,13 +519,15 @@ final class PreludeCore {
     });
     fn("String.words", 1, a -> {
       String s = ((String) a[0]).trim();
-      List<Object> out = new ArrayList<>();
-      if (!s.isEmpty()) {
-        for (String w : s.split("\\s+")) {
-          out.add(w);
-        }
+      if (s.isEmpty()) {
+        return ElmList.NIL;
       }
-      return ElmList.fromJava(out);
+      String[] parts = WHITESPACE.split(s);
+      ElmList out = ElmList.NIL;
+      for (int i = parts.length - 1; i >= 0; i--) {
+        out = ElmList.cons(parts[i], out);
+      }
+      return out;
     });
     fn("String.lines", 1, a -> {
       List<Object> out = new ArrayList<>();
@@ -441,7 +565,7 @@ final class PreludeCore {
         return NOTHING;
       }
       int cp = s.codePointAt(0);
-      return just(new ElmTuple(new Object[] {new ElmChar(cp), s.substring(Character.charCount(cp))}));
+      return just(new ElmTuple(new Object[] {ElmChar.of(cp), s.substring(Character.charCount(cp))}));
     });
     fn("String.left", 2, a -> {
       String s = (String) a[1];
@@ -493,56 +617,90 @@ final class PreludeCore {
     fn("String.indices", 2, indexesFn);
     fn("String.toList", 1, a -> {
       String s = (String) a[0];
-      List<Object> out = new ArrayList<>();
-      s.codePoints().forEach(cp -> out.add(new ElmChar(cp)));
-      return ElmList.fromJava(out);
+      ElmList out = ElmList.NIL;
+      for (int i = s.length(); i > 0; ) {
+        int cp = s.codePointBefore(i);
+        out = ElmList.cons(ElmChar.of(cp), out);
+        i -= Character.charCount(cp);
+      }
+      return out;
     });
     fn("String.fromList", 1, a -> {
       StringBuilder sb = new StringBuilder();
-      for (Object c : javaList(a[0])) {
-        sb.appendCodePoint(((ElmChar) c).codePoint());
+      for (ElmList cur = (ElmList) a[0]; cur instanceof ElmList.Cons c; cur = c.tail()) {
+        sb.appendCodePoint(((ElmChar) c.head()).codePoint());
       }
       return sb.toString();
     });
     fn("String.map", 2, a -> {
+      Object f = a[0];
       String s = (String) a[1];
-      StringBuilder sb = new StringBuilder();
-      s.codePoints()
-          .forEach(cp -> sb.appendCodePoint(((ElmChar) Apply.apply(a[0], new ElmChar(cp))).codePoint()));
+      StringBuilder sb = new StringBuilder(s.length());
+      for (int i = 0, len = s.length(); i < len; ) {
+        int cp = s.codePointAt(i);
+        sb.appendCodePoint(((ElmChar) Apply.apply(f, ElmChar.of(cp))).codePoint());
+        i += Character.charCount(cp);
+      }
       return sb.toString();
     });
     fn("String.filter", 2, a -> {
+      Object pred = a[0];
       String s = (String) a[1];
-      StringBuilder sb = new StringBuilder();
-      s.codePoints()
-          .forEach(cp -> {
-            if ((Boolean) Apply.apply(a[0], new ElmChar(cp))) {
-              sb.appendCodePoint(cp);
-            }
-          });
+      StringBuilder sb = new StringBuilder(s.length());
+      for (int i = 0, len = s.length(); i < len; ) {
+        int cp = s.codePointAt(i);
+        if ((Boolean) Apply.apply(pred, ElmChar.of(cp))) {
+          sb.appendCodePoint(cp);
+        }
+        i += Character.charCount(cp);
+      }
       return sb.toString();
     });
     fn("String.foldl", 3, a -> {
-      int[] cps = ((String) a[2]).codePoints().toArray();
+      Object f = a[0];
       Object acc = a[1];
-      for (int cp : cps) {
-        acc = Apply.applyAll(a[0], new ElmChar(cp), acc);
+      String s = (String) a[2];
+      for (int i = 0, len = s.length(); i < len; ) {
+        int cp = s.codePointAt(i);
+        acc = Apply.apply2(f, ElmChar.of(cp), acc);
+        i += Character.charCount(cp);
       }
       return acc;
     });
     fn("String.foldr", 3, a -> {
-      int[] cps = ((String) a[2]).codePoints().toArray();
+      Object f = a[0];
       Object acc = a[1];
-      for (int i = cps.length - 1; i >= 0; i--) {
-        acc = Apply.applyAll(a[0], new ElmChar(cps[i]), acc);
+      String s = (String) a[2];
+      for (int i = s.length(); i > 0; ) {
+        int cp = s.codePointBefore(i);
+        acc = Apply.apply2(f, ElmChar.of(cp), acc);
+        i -= Character.charCount(cp);
       }
       return acc;
     });
     fn("String.any", 2, a -> {
-      return ((String) a[1]).codePoints().anyMatch(cp -> (Boolean) Apply.apply(a[0], new ElmChar(cp)));
+      Object pred = a[0];
+      String s = (String) a[1];
+      for (int i = 0, len = s.length(); i < len; ) {
+        int cp = s.codePointAt(i);
+        if ((Boolean) Apply.apply(pred, ElmChar.of(cp))) {
+          return true;
+        }
+        i += Character.charCount(cp);
+      }
+      return false;
     });
     fn("String.all", 2, a -> {
-      return ((String) a[1]).codePoints().allMatch(cp -> (Boolean) Apply.apply(a[0], new ElmChar(cp)));
+      Object pred = a[0];
+      String s = (String) a[1];
+      for (int i = 0, len = s.length(); i < len; ) {
+        int cp = s.codePointAt(i);
+        if (!(Boolean) Apply.apply(pred, ElmChar.of(cp))) {
+          return false;
+        }
+        i += Character.charCount(cp);
+      }
+      return true;
     });
   }
 

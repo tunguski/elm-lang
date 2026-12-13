@@ -9,6 +9,16 @@ public interface ElmCallable {
   /** Invokes with exactly {@link #arity()} arguments. */
   Object invoke(Object[] args);
 
+  /** Fast path for 1-argument invocation (override to avoid allocating {@code new Object[]{a}}). */
+  default Object invoke1(Object a) {
+    return invoke(new Object[] {a});
+  }
+
+  /** Fast path for 2-argument invocation (override to avoid allocating {@code Object[2]}). */
+  default Object invoke2(Object a, Object b) {
+    return invoke(new Object[] {a, b});
+  }
+
   /** A human-readable name for diagnostics. */
   String name();
 }

@@ -23,6 +23,7 @@ public final class RuntimeEnv {
   private final Map<String, Integer> ctorArity;
   private final Map<String, List<String>> recordConstructors;
   private final String currentModule;
+  private final Map<String, Object> ctorCache = new HashMap<>();
 
   public RuntimeEnv(
       Map<String, Object> builtins,
@@ -47,6 +48,7 @@ public final class RuntimeEnv {
    *  {@code expr}, so a standalone expression that introduces a local type resolves at runtime. */
   public void registerLetTypes(pl.matsuo.elm.ast.Expr expr) {
     TypeDecls.scanExpr(expr, ctorArity, recordConstructors);
+    ctorCache.clear();
   }
 
   public Map<String, Object> topLevel() {
@@ -98,6 +100,7 @@ public final class RuntimeEnv {
    * resolution falls back to the flat tables. */
   public void setModuleCtors(Map<String, ModuleCtors> moduleCtors) {
     this.moduleCtors = moduleCtors;
+    ctorCache.clear();
   }
 
   /** The constructors to resolve a reference against: the module named by a qualified reference (an
@@ -167,31 +170,43 @@ public final class RuntimeEnv {
     if (name.equals("False")) {
       return Boolean.FALSE;
     }
+    String cacheKey = module == null || module.isEmpty() ? name : module + "." + name;
+    Object cached = ctorCache.get(cacheKey);
+    if (cached != null) {
+      return cached;
+    }
     List<String> fields = recordConstructorFields(module, name);
+    Object value;
     if (fields != null) {
-      return recordCtor(name, fields);
+      value = recordCtor(name, fields);
+    } else {
+      // unionConstructorArity already falls back to the flat table when the name isn't in the resolved
+      // module's own table, so a resolved nullary (0) must be kept as-is — NOT max'd against the flat
+      // table, which (under a cross-module name collision) could wrongly bump it to another module's
+      // arity and turn a nullary value into an unsaturated function. -1 means truly unknown -> nullary.
+      int arity = unionConstructorArity(module, name);
+      if (arity <= 0) {
+        value = ElmData.of(name);
+      } else {
+        value = new Builtin(name, arity, args -> new ElmData(name, args.clone()));
+      }
     }
-    // unionConstructorArity already falls back to the flat table when the name isn't in the resolved
-    // module's own table, so a resolved nullary (0) must be kept as-is — NOT max'd against the flat
-    // table, which (under a cross-module name collision) could wrongly bump it to another module's
-    // arity and turn a nullary value into an unsaturated function. -1 means truly unknown -> nullary.
-    int arity = unionConstructorArity(module, name);
-    if (arity <= 0) {
-      return new ElmData(name, new Object[0]);
-    }
-    return new Builtin(name, arity, args -> new ElmData(name, args.clone()));
+    ctorCache.put(cacheKey, value);
+    return value;
   }
 
   private static Builtin recordCtor(String name, List<String> fields) {
+    int n = fields.size();
+    String[] fieldArr = fields.toArray(new String[0]);
     return new Builtin(
         name,
-        fields.size(),
+        n,
         args -> {
-          Map<String, Object> rec = new LinkedHashMap<>();
-          for (int i = 0; i < fields.size(); i++) {
-            rec.put(fields.get(i), args[i]);
+          LinkedHashMap<String, Object> rec = new LinkedHashMap<>(n * 2);
+          for (int i = 0; i < n; i++) {
+            rec.put(fieldArr[i], args[i]);
           }
-          return new ElmRecord(rec);
+          return ElmRecord.fromOwned(rec);
         });
   }
 }

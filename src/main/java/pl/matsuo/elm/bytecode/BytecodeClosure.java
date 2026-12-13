@@ -37,6 +37,36 @@ public final class BytecodeClosure implements ElmCallable {
   }
 
   @Override
+  public Object invoke1(Object a) {
+    Scope local = captured.child();
+    pl.matsuo.elm.ast.Pattern p0 = chunk.params().get(0);
+    if (p0 instanceof pl.matsuo.elm.ast.Pattern.Var v) {
+      local.bind(v.name(), a);
+    } else if (!PatternMatcher.match(p0, a, local)) {
+      throw new ElmRuntimeError("Argument pattern did not match in " + chunk.name());
+    }
+    return VM.run(chunk, local, env);
+  }
+
+  @Override
+  public Object invoke2(Object a, Object b) {
+    Scope local = captured.child();
+    pl.matsuo.elm.ast.Pattern p0 = chunk.params().get(0);
+    if (p0 instanceof pl.matsuo.elm.ast.Pattern.Var v) {
+      local.bind(v.name(), a);
+    } else if (!PatternMatcher.match(p0, a, local)) {
+      throw new ElmRuntimeError("Argument pattern did not match in " + chunk.name());
+    }
+    pl.matsuo.elm.ast.Pattern p1 = chunk.params().get(1);
+    if (p1 instanceof pl.matsuo.elm.ast.Pattern.Var v) {
+      local.bind(v.name(), b);
+    } else if (!PatternMatcher.match(p1, b, local)) {
+      throw new ElmRuntimeError("Argument pattern did not match in " + chunk.name());
+    }
+    return VM.run(chunk, local, env);
+  }
+
+  @Override
   public String name() {
     return chunk.name();
   }

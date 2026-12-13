@@ -27,7 +27,7 @@ public final class HtmlRender {
       throw new ElmRuntimeError("Not an Html value: " + node);
     }
     switch (d.ctor()) {
-      case VDom.TEXT -> sb.append(escapeText((String) d.arg(0)));
+      case VDom.TEXT -> appendEscapedText(sb, (String) d.arg(0));
       case VDom.NODE -> renderElement(sb, d);
       default -> throw new ElmRuntimeError("Not an Html node: " + d.ctor());
     }
@@ -37,34 +37,50 @@ public final class HtmlRender {
     String tag = (String) node.arg(0);
     sb.append('<').append(tag);
 
-    Map<String, String> attrs = new LinkedHashMap<>();
-    Map<String, String> styles = new LinkedHashMap<>();
-    for (Object a : ((ElmList) node.arg(1)).toJava()) {
-      ElmData attr = (ElmData) a;
+    Map<String, String> attrs = null;
+    Map<String, String> styles = null;
+    for (ElmList cur = (ElmList) node.arg(1); cur instanceof ElmList.Cons c; cur = c.tail()) {
+      ElmData attr = (ElmData) c.head();
       switch (attr.ctor()) {
         case VDom.ATT, VDom.PROP -> {
           String name = (String) attr.arg(0);
           Object value = attr.arg(1);
           if (value instanceof Boolean b) {
             if (b) {
+              if (attrs == null) attrs = new LinkedHashMap<>();
               attrs.put(name, name);
             }
           } else {
+            if (attrs == null) attrs = new LinkedHashMap<>();
             attrs.put(name, String.valueOf(value));
           }
         }
-        case VDom.STYLE -> styles.put((String) attr.arg(0), String.valueOf(attr.arg(1)));
+        case VDom.STYLE -> {
+          if (styles == null) styles = new LinkedHashMap<>();
+          styles.put((String) attr.arg(0), String.valueOf(attr.arg(1)));
+        }
         case VDom.ON -> {
           // events are not part of static rendering
         }
         default -> throw new ElmRuntimeError("Unknown attribute: " + attr.ctor());
       }
     }
-    attrs.forEach((k, v) -> sb.append(' ').append(k).append("=\"").append(escapeAttr(v)).append('"'));
-    if (!styles.isEmpty()) {
-      StringBuilder style = new StringBuilder();
-      styles.forEach((k, v) -> style.append(k).append(':').append(v).append(';'));
-      sb.append(" style=\"").append(escapeAttr(style.toString())).append('"');
+    if (attrs != null) {
+      for (Map.Entry<String, String> e : attrs.entrySet()) {
+        sb.append(' ').append(e.getKey()).append("=\"");
+        appendEscapedAttr(sb, e.getValue());
+        sb.append('"');
+      }
+    }
+    if (styles != null) {
+      sb.append(" style=\"");
+      for (Map.Entry<String, String> e : styles.entrySet()) {
+        appendEscapedAttr(sb, e.getKey());
+        sb.append(':');
+        appendEscapedAttr(sb, e.getValue());
+        sb.append(';');
+      }
+      sb.append('"');
     }
 
     if (VOID.contains(tag)) {
@@ -72,17 +88,32 @@ public final class HtmlRender {
       return;
     }
     sb.append('>');
-    for (Object child : ((ElmList) node.arg(2)).toJava()) {
-      renderInto(sb, child);
+    for (ElmList cur = (ElmList) node.arg(2); cur instanceof ElmList.Cons c; cur = c.tail()) {
+      renderInto(sb, c.head());
     }
     sb.append("</").append(tag).append('>');
   }
 
-  private static String escapeText(String s) {
-    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+  private static void appendEscapedText(StringBuilder sb, String s) {
+    for (int i = 0, len = s.length(); i < len; i++) {
+      char c = s.charAt(i);
+      switch (c) {
+        case '&' -> sb.append("&amp;");
+        case '<' -> sb.append("&lt;");
+        case '>' -> sb.append("&gt;");
+        default -> sb.append(c);
+      }
+    }
   }
 
-  private static String escapeAttr(String s) {
-    return s.replace("&", "&amp;").replace("\"", "&quot;");
+  private static void appendEscapedAttr(StringBuilder sb, String s) {
+    for (int i = 0, len = s.length(); i < len; i++) {
+      char c = s.charAt(i);
+      switch (c) {
+        case '&' -> sb.append("&amp;");
+        case '"' -> sb.append("&quot;");
+        default -> sb.append(c);
+      }
+    }
   }
 }

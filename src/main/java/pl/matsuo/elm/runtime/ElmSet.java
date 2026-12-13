@@ -20,6 +20,11 @@ public final class ElmSet {
     return new ElmSet(new TreeSet<>(comparator), comparator);
   }
 
+  /** Wraps a freshly-built TreeSet owned exclusively by the caller (used by bulk prelude ops). */
+  public static ElmSet fromOwned(TreeSet<Object> owned, Comparator<Object> comparator) {
+    return new ElmSet(owned, comparator);
+  }
+
   private TreeSet<Object> copy() {
     TreeSet<Object> c = new TreeSet<>(comparator);
     c.addAll(elements);

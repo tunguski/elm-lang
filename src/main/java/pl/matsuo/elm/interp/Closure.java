@@ -41,6 +41,36 @@ public final class Closure implements ElmCallable {
   }
 
   @Override
+  public Object invoke1(Object a) {
+    Scope local = captured.child();
+    Pattern p0 = params.get(0);
+    if (p0 instanceof Pattern.Var v) {
+      local.bind(v.name(), a);
+    } else if (!PatternMatcher.match(p0, a, local)) {
+      throw new ElmRuntimeError("Argument does not match parameter pattern in " + name);
+    }
+    return target.call(local);
+  }
+
+  @Override
+  public Object invoke2(Object a, Object b) {
+    Scope local = captured.child();
+    Pattern p0 = params.get(0);
+    if (p0 instanceof Pattern.Var v) {
+      local.bind(v.name(), a);
+    } else if (!PatternMatcher.match(p0, a, local)) {
+      throw new ElmRuntimeError("Argument does not match parameter pattern in " + name);
+    }
+    Pattern p1 = params.get(1);
+    if (p1 instanceof Pattern.Var v) {
+      local.bind(v.name(), b);
+    } else if (!PatternMatcher.match(p1, b, local)) {
+      throw new ElmRuntimeError("Argument does not match parameter pattern in " + name);
+    }
+    return target.call(local);
+  }
+
+  @Override
   public String name() {
     return name;
   }

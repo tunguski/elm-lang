@@ -168,83 +168,87 @@ final class PreludeCollections {
       return ElmList.fromJava(out);
     });
     fn("Dict.fromList", 1, a -> {
-      ElmDict dict = ElmDict.empty(CMP);
-      for (Object pair : ((ElmList) a[0]).toJava()) {
-        ElmTuple t = (ElmTuple) pair;
-        dict = dict.insert(t.get(0), t.get(1));
+      java.util.TreeMap<Object, Object> m = new java.util.TreeMap<>(CMP);
+      for (ElmList cur = (ElmList) a[0]; cur instanceof ElmList.Cons c; cur = c.tail()) {
+        ElmTuple t = (ElmTuple) c.head();
+        m.put(t.get(0), t.get(1));
       }
-      return dict;
+      return ElmDict.fromOwned(m, CMP);
     });
     fn("Dict.map", 2, a -> {
-      ElmDict out = ElmDict.empty(CMP);
+      Object f = a[0];
+      java.util.TreeMap<Object, Object> m = new java.util.TreeMap<>(CMP);
       for (Map.Entry<Object, Object> e : asDict(a[1]).entries().entrySet()) {
-        out = out.insert(e.getKey(), Apply.applyAll(a[0], e.getKey(), e.getValue()));
+        m.put(e.getKey(), Apply.apply2(f, e.getKey(), e.getValue()));
       }
-      return out;
+      return ElmDict.fromOwned(m, CMP);
     });
     fn("Dict.filter", 2, a -> {
-      ElmDict out = ElmDict.empty(CMP);
+      Object pred = a[0];
+      java.util.TreeMap<Object, Object> m = new java.util.TreeMap<>(CMP);
       for (Map.Entry<Object, Object> e : asDict(a[1]).entries().entrySet()) {
-        if ((Boolean) Apply.applyAll(a[0], e.getKey(), e.getValue())) {
-          out = out.insert(e.getKey(), e.getValue());
+        if ((Boolean) Apply.apply2(pred, e.getKey(), e.getValue())) {
+          m.put(e.getKey(), e.getValue());
         }
       }
-      return out;
+      return ElmDict.fromOwned(m, CMP);
     });
     fn("Dict.foldl", 3, a -> {
+      Object f = a[0];
       Object acc = a[1];
       for (Map.Entry<Object, Object> e : asDict(a[2]).entries().entrySet()) {
-        acc = Apply.applyAll(a[0], e.getKey(), e.getValue(), acc);
+        acc = Apply.apply3(f, e.getKey(), e.getValue(), acc);
       }
       return acc;
     });
     fn("Dict.foldr", 3, a -> {
+      Object f = a[0];
       Object acc = a[1];
       java.util.List<Map.Entry<Object, Object>> entries =
           new java.util.ArrayList<>(asDict(a[2]).entries().entrySet());
       for (int i = entries.size() - 1; i >= 0; i--) {
-        acc = Apply.applyAll(a[0], entries.get(i).getKey(), entries.get(i).getValue(), acc);
+        acc = Apply.apply3(f, entries.get(i).getKey(), entries.get(i).getValue(), acc);
       }
       return acc;
     });
     fn("Dict.union", 2, a -> {
-      ElmDict out = asDict(a[1]);
-      for (Map.Entry<Object, Object> e : asDict(a[0]).entries().entrySet()) {
-        out = out.insert(e.getKey(), e.getValue());
-      }
-      return out;
+      java.util.TreeMap<Object, Object> m = new java.util.TreeMap<>(CMP);
+      m.putAll(asDict(a[1]).entries());
+      m.putAll(asDict(a[0]).entries());
+      return ElmDict.fromOwned(m, CMP);
     });
     fn("Dict.intersect", 2, a -> {
-      ElmDict out = ElmDict.empty(CMP);
+      java.util.TreeMap<Object, Object> m = new java.util.TreeMap<>(CMP);
       ElmDict other = asDict(a[1]);
       for (Map.Entry<Object, Object> e : asDict(a[0]).entries().entrySet()) {
         if (other.member(e.getKey())) {
-          out = out.insert(e.getKey(), e.getValue());
+          m.put(e.getKey(), e.getValue());
         }
       }
-      return out;
+      return ElmDict.fromOwned(m, CMP);
     });
     fn("Dict.diff", 2, a -> {
-      ElmDict out = ElmDict.empty(CMP);
+      java.util.TreeMap<Object, Object> m = new java.util.TreeMap<>(CMP);
       ElmDict other = asDict(a[1]);
       for (Map.Entry<Object, Object> e : asDict(a[0]).entries().entrySet()) {
         if (!other.member(e.getKey())) {
-          out = out.insert(e.getKey(), e.getValue());
+          m.put(e.getKey(), e.getValue());
         }
       }
-      return out;
+      return ElmDict.fromOwned(m, CMP);
     });
     fn("Dict.partition", 2, a -> {
-      ElmDict yes = ElmDict.empty(CMP);
-      ElmDict no = ElmDict.empty(CMP);
+      Object pred = a[0];
+      java.util.TreeMap<Object, Object> yes = new java.util.TreeMap<>(CMP);
+      java.util.TreeMap<Object, Object> no = new java.util.TreeMap<>(CMP);
       for (Map.Entry<Object, Object> e : asDict(a[1]).entries().entrySet()) {
-        if ((Boolean) Apply.applyAll(a[0], e.getKey(), e.getValue())) {
-          yes = yes.insert(e.getKey(), e.getValue());
+        if ((Boolean) Apply.apply2(pred, e.getKey(), e.getValue())) {
+          yes.put(e.getKey(), e.getValue());
         } else {
-          no = no.insert(e.getKey(), e.getValue());
+          no.put(e.getKey(), e.getValue());
         }
       }
-      return new ElmTuple(new Object[] {yes, no});
+      return new ElmTuple(new Object[] {ElmDict.fromOwned(yes, CMP), ElmDict.fromOwned(no, CMP)});
     });
     // Dict.merge leftStep bothStep rightStep leftDict rightDict initial -> result. Steps the two
     // dicts in ascending key order, calling leftStep / bothStep / rightStep per key.
@@ -259,10 +263,10 @@ final class PreludeCollections {
         Map.Entry<Object, Object> r = rs.get(j);
         int c = CMP.compare(l.getKey(), r.getKey());
         if (c < 0) {
-          acc = Apply.applyAll(a[0], l.getKey(), l.getValue(), acc);
+          acc = Apply.apply3(a[0], l.getKey(), l.getValue(), acc);
           i++;
         } else if (c > 0) {
-          acc = Apply.applyAll(a[2], r.getKey(), r.getValue(), acc);
+          acc = Apply.apply3(a[2], r.getKey(), r.getValue(), acc);
           j++;
         } else {
           acc = Apply.applyAll(a[1], l.getKey(), l.getValue(), r.getValue(), acc);
@@ -271,10 +275,10 @@ final class PreludeCollections {
         }
       }
       for (; i < ls.size(); i++) {
-        acc = Apply.applyAll(a[0], ls.get(i).getKey(), ls.get(i).getValue(), acc);
+        acc = Apply.apply3(a[0], ls.get(i).getKey(), ls.get(i).getValue(), acc);
       }
       for (; j < rs.size(); j++) {
-        acc = Apply.applyAll(a[2], rs.get(j).getKey(), rs.get(j).getValue(), acc);
+        acc = Apply.apply3(a[2], rs.get(j).getKey(), rs.get(j).getValue(), acc);
       }
       return acc;
     });
@@ -294,79 +298,83 @@ final class PreludeCollections {
     fn("Set.isEmpty", 1, a -> asSet(a[0]).size() == 0);
     fn("Set.toList", 1, a -> ElmList.fromJava(new ArrayList<>(asSet(a[0]).elements())));
     fn("Set.fromList", 1, a -> {
-      ElmSet set = ElmSet.empty(CMP);
-      for (Object x : ((ElmList) a[0]).toJava()) {
-        set = set.insert(x);
+      java.util.TreeSet<Object> s = new java.util.TreeSet<>(CMP);
+      for (ElmList cur = (ElmList) a[0]; cur instanceof ElmList.Cons c; cur = c.tail()) {
+        s.add(c.head());
       }
-      return set;
+      return ElmSet.fromOwned(s, CMP);
     });
     fn("Set.union", 2, a -> {
-      ElmSet out = asSet(a[1]);
-      for (Object x : asSet(a[0]).elements()) {
-        out = out.insert(x);
-      }
-      return out;
+      java.util.TreeSet<Object> s = new java.util.TreeSet<>(CMP);
+      s.addAll(asSet(a[1]).elements());
+      s.addAll(asSet(a[0]).elements());
+      return ElmSet.fromOwned(s, CMP);
     });
     fn("Set.intersect", 2, a -> {
-      ElmSet out = ElmSet.empty(CMP);
+      java.util.TreeSet<Object> s = new java.util.TreeSet<>(CMP);
       ElmSet other = asSet(a[1]);
       for (Object x : asSet(a[0]).elements()) {
         if (other.member(x)) {
-          out = out.insert(x);
+          s.add(x);
         }
       }
-      return out;
+      return ElmSet.fromOwned(s, CMP);
     });
     fn("Set.diff", 2, a -> {
-      ElmSet out = ElmSet.empty(CMP);
+      java.util.TreeSet<Object> s = new java.util.TreeSet<>(CMP);
       ElmSet other = asSet(a[1]);
       for (Object x : asSet(a[0]).elements()) {
         if (!other.member(x)) {
-          out = out.insert(x);
+          s.add(x);
         }
       }
-      return out;
+      return ElmSet.fromOwned(s, CMP);
     });
     fn("Set.map", 2, a -> {
-      ElmSet out = ElmSet.empty(CMP);
+      Object f = a[0];
+      java.util.TreeSet<Object> s = new java.util.TreeSet<>(CMP);
       for (Object x : asSet(a[1]).elements()) {
-        out = out.insert(Apply.apply(a[0], x));
+        s.add(Apply.apply(f, x));
       }
-      return out;
+      return ElmSet.fromOwned(s, CMP);
     });
     fn("Set.filter", 2, a -> {
-      ElmSet out = ElmSet.empty(CMP);
+      Object pred = a[0];
+      java.util.TreeSet<Object> s = new java.util.TreeSet<>(CMP);
       for (Object x : asSet(a[1]).elements()) {
-        if ((Boolean) Apply.apply(a[0], x)) {
-          out = out.insert(x);
+        if ((Boolean) Apply.apply(pred, x)) {
+          s.add(x);
         }
       }
-      return out;
+      return ElmSet.fromOwned(s, CMP);
     });
     fn("Set.partition", 2, a -> {
-      ElmSet yes = ElmSet.empty(CMP);
-      ElmSet no = ElmSet.empty(CMP);
+      Object pred = a[0];
+      java.util.TreeSet<Object> yes = new java.util.TreeSet<>(CMP);
+      java.util.TreeSet<Object> no = new java.util.TreeSet<>(CMP);
       for (Object x : asSet(a[1]).elements()) {
-        if ((Boolean) Apply.apply(a[0], x)) {
-          yes = yes.insert(x);
+        if ((Boolean) Apply.apply(pred, x)) {
+          yes.add(x);
         } else {
-          no = no.insert(x);
+          no.add(x);
         }
       }
-      return new ElmTuple(new Object[] {yes, no});
+      return new ElmTuple(new Object[] {ElmSet.fromOwned(yes, CMP), ElmSet.fromOwned(no, CMP)});
     });
     fn("Set.foldl", 3, a -> {
+      Object f = a[0];
       Object acc = a[1];
       for (Object x : asSet(a[2]).elements()) {
-        acc = Apply.applyAll(a[0], x, acc);
+        acc = Apply.apply2(f, x, acc);
       }
       return acc;
     });
     fn("Set.foldr", 3, a -> {
+      Object f = a[0];
       Object acc = a[1];
       java.util.List<Object> elems = new java.util.ArrayList<>(asSet(a[2]).elements());
       for (int i = elems.size() - 1; i >= 0; i--) {
-        acc = Apply.applyAll(a[0], elems.get(i), acc);
+        acc = Apply.apply2(f, elems.get(i), acc);
       }
       return acc;
     });

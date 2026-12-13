@@ -151,10 +151,13 @@ public final class Prelude {
     return new ElmData("Just", new Object[] {x});
   }
 
-  static final ElmData NOTHING = new ElmData("Nothing", new Object[0]);
+  static final ElmData NOTHING = ElmData.of("Nothing");
+  static final ElmData ORDER_LT = ElmData.of("LT");
+  static final ElmData ORDER_EQ = ElmData.of("EQ");
+  static final ElmData ORDER_GT = ElmData.of("GT");
 
   static Object ordering(int c) {
-    return new ElmData(c < 0 ? "LT" : c == 0 ? "EQ" : "GT", new Object[0]);
+    return c < 0 ? ORDER_LT : c == 0 ? ORDER_EQ : ORDER_GT;
   }
 
   static List<Object> javaList(Object v) {
@@ -920,19 +923,6 @@ public final class Prelude {
     // The generic escape hatches: any attribute / any DOM property.
     fn("Html.Attributes.attribute", 2, a -> new ElmData("$Att", new Object[] {a[0], a[1]}));
     fn("Html.Attributes.property", 2, a -> new ElmData("$Prop", new Object[] {a[0], a[1]}));
-    fn("Html.Attributes.classList", 1, a -> {
-      StringBuilder sb = new StringBuilder();
-      for (Object pair : ((ElmList) a[0]).toJava()) {
-        ElmTuple t = (ElmTuple) pair;
-        if (Boolean.TRUE.equals(t.get(1))) {
-          if (sb.length() > 0) {
-            sb.append(' ');
-          }
-          sb.append((String) t.get(0));
-        }
-      }
-      return new ElmData("$Att", new Object[] {"class", sb.toString()});
-    });
     fn("Html.Events.onClick", 1, a -> new ElmData("$On", new Object[] {"click", a[0]}));
     fn("Html.Events.onInput", 1, a -> new ElmData("$On", new Object[] {"input", a[0]}));
     fn("Html.Events.onCheck", 1, a -> new ElmData("$On", new Object[] {"check", a[0]}));
@@ -952,8 +942,8 @@ public final class Prelude {
     fn("Html.Events.onMouseOut", 1, a -> new ElmData("$On", new Object[] {"mouseout", a[0]}));
     fn("Html.Attributes.classList", 1, a -> {
       StringBuilder sb = new StringBuilder();
-      for (Object pair : ((ElmList) a[0]).toJava()) {
-        ElmTuple t = (ElmTuple) Thunk.resolve(pair);
+      for (ElmList cur = (ElmList) a[0]; cur instanceof ElmList.Cons c; cur = c.tail()) {
+        ElmTuple t = (ElmTuple) Thunk.resolve(c.head());
         if (Boolean.TRUE.equals(Thunk.resolve(t.get(1)))) {
           if (sb.length() > 0) {
             sb.append(' ');

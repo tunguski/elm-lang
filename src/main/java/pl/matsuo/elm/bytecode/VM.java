@@ -81,24 +81,26 @@ public final class VM {
           for (int i = names.length - 1; i >= 0; i--) {
             vals[i] = stack[--sp];
           }
-          Map<String, Object> m = new LinkedHashMap<>();
+          LinkedHashMap<String, Object> m = new LinkedHashMap<>(names.length * 2);
           for (int i = 0; i < names.length; i++) {
             m.put(names[i], vals[i]);
           }
-          stack[sp++] = new ElmRecord(m);
+          stack[sp++] = ElmRecord.fromOwned(m);
         }
         case RECORD_UPDATE -> {
           String[] names = (String[]) in.operand();
-          Object[] vals = new Object[names.length];
-          for (int i = names.length - 1; i >= 0; i--) {
-            vals[i] = stack[--sp];
+          if (names.length == 1) {
+            Object val = stack[--sp];
+            ElmRecord base = (ElmRecord) stack[--sp];
+            stack[sp++] = base.with(names[0], val);
+          } else {
+            Object[] vals = new Object[names.length];
+            for (int i = names.length - 1; i >= 0; i--) {
+              vals[i] = stack[--sp];
+            }
+            ElmRecord base = (ElmRecord) stack[--sp];
+            stack[sp++] = base.withAll(names, vals);
           }
-          ElmRecord base = (ElmRecord) stack[--sp];
-          Map<String, Object> upd = new LinkedHashMap<>();
-          for (int i = 0; i < names.length; i++) {
-            upd.put(names[i], vals[i]);
-          }
-          stack[sp++] = base.withAll(upd);
         }
         case ACCESS -> {
           ElmRecord rec = (ElmRecord) stack[--sp];

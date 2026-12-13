@@ -24,6 +24,11 @@ public final class ElmDict {
     return new ElmDict(new TreeMap<>(comparator), comparator);
   }
 
+  /** Wraps a freshly-built TreeMap owned exclusively by the caller (used by bulk prelude ops). */
+  public static ElmDict fromOwned(TreeMap<Object, Object> owned, Comparator<Object> comparator) {
+    return new ElmDict(owned, comparator);
+  }
+
   private TreeMap<Object, Object> copy() {
     TreeMap<Object, Object> c = new TreeMap<>(comparator);
     c.putAll(entries);

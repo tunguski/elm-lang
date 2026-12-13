@@ -247,6 +247,8 @@ final class PreludeJson {
         }
         bytes.write((hi << 4) | lo);
         i += 2;
+      } else if (c < 0x80) {
+        bytes.write(c);
       } else {
         for (byte by : String.valueOf(c).getBytes(java.nio.charset.StandardCharsets.UTF_8)) {
           bytes.write(by & 0xFF);
