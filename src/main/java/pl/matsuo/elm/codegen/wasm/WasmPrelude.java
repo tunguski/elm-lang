@@ -1,6 +1,16 @@
 package pl.matsuo.elm.codegen.wasm;
 
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import pl.matsuo.elm.ast.Decl;
+import pl.matsuo.elm.ast.Expr;
+import pl.matsuo.elm.parser.Parser;
 
 /**
  * The WASM linear-memory backend's standard library: a small set of {@code List}/{@code Maybe}/
@@ -19,44 +29,61 @@ final class WasmPrelude {
    * name via {@link #NAMES}. */
   static final String SOURCE =
       """
-      listMap f xs = case xs of
-          [] -> []
-          h :: t -> f h :: listMap f t
+      listMapAcc f xs acc = case xs of
+          [] -> listReverse acc
+          h :: t -> listMapAcc f t (f h :: acc)
+      listMap f xs = listMapAcc f xs []
       listFoldl f acc xs = case xs of
           [] -> acc
           h :: t -> listFoldl f (f h acc) t
       listFoldr f acc xs = case xs of
           [] -> acc
           h :: t -> f h (listFoldr f acc t)
-      listFilter pred xs = case xs of
-          [] -> []
-          h :: t -> if pred h then h :: listFilter pred t else listFilter pred t
-      listLength xs = case xs of
-          [] -> 0
-          h :: t -> 1 + listLength t
-      listSum xs = case xs of
-          [] -> 0
-          h :: t -> h + listSum t
-      listRange lo hi = if lo > hi then [] else lo :: listRange (lo + 1) hi
+      listFilterAcc pred xs acc = case xs of
+          [] -> listReverse acc
+          h :: t -> if pred h then listFilterAcc pred t (h :: acc) else listFilterAcc pred t acc
+      listFilter pred xs = listFilterAcc pred xs []
+      listLengthAcc acc xs = case xs of
+          [] -> acc
+          h :: t -> listLengthAcc (acc + 1) t
+      listLength xs = listLengthAcc 0 xs
+      listSumAcc acc xs = case xs of
+          [] -> acc
+          h :: t -> listSumAcc (acc + h) t
+      listSum xs = listSumAcc 0 xs
+      listRangeAcc lo hi acc = if hi < lo then acc else listRangeAcc lo (hi - 1) (hi :: acc)
+      listRange lo hi = listRangeAcc lo hi []
       listAppend a b = case a of
           [] -> b
           h :: t -> h :: listAppend t b
-      listReverse xs = listFoldl (\\h acc -> h :: acc) [] xs
+      listReverseAcc acc xs = case xs of
+          [] -> acc
+          h :: t -> listReverseAcc (h :: acc) t
+      listReverse xs = listReverseAcc [] xs
       listConcat xss = listFoldr listAppend [] xss
       listConcatMap f xs = listFoldr (\\x acc -> listAppend (f x) acc) [] xs
       listIsEmpty xs = case xs of
           [] -> True
           h :: t -> False
-      listTake n xs = if n <= 0 then [] else case xs of
-          [] -> []
-          h :: t -> h :: listTake (n - 1) t
+      listTakeAcc n xs acc = if n <= 0 then listReverse acc else case xs of
+          [] -> listReverse acc
+          h :: t -> listTakeAcc (n - 1) t (h :: acc)
+      listTake n xs = listTakeAcc n xs []
       listDrop n xs = if n <= 0 then xs else case xs of
           [] -> []
           h :: t -> listDrop (n - 1) t
-      listRepeat n x = if n <= 0 then [] else x :: listRepeat (n - 1) x
-      listProduct xs = listFoldl (\\x acc -> x * acc) 1 xs
-      listAll pred xs = listFoldl (\\x acc -> acc && pred x) True xs
-      listAny pred xs = listFoldl (\\x acc -> acc || pred x) False xs
+      listRepeatAcc n x acc = if n <= 0 then acc else listRepeatAcc (n - 1) x (x :: acc)
+      listRepeat n x = listRepeatAcc n x []
+      listProductAcc acc xs = case xs of
+          [] -> acc
+          h :: t -> listProductAcc (acc * h) t
+      listProduct xs = listProductAcc 1 xs
+      listAll pred xs = case xs of
+          [] -> True
+          h :: t -> if pred h then listAll pred t else False
+      listAny pred xs = case xs of
+          [] -> False
+          h :: t -> if pred h then True else listAny pred t
       listMap2 f xs ys = case xs of
           [] -> []
           hx :: tx -> case ys of
@@ -70,19 +97,38 @@ final class WasmPrelude {
       listMinimum xs = case xs of
           [] -> Nothing
           h :: t -> Just (listFoldl minOf h t)
-      listMember x xs = listFoldl (\\y acc -> acc || x == y) False xs
-      listInsert x xs = case xs of
-          [] -> x :: []
-          h :: t -> if x <= h then x :: h :: t else h :: listInsert x t
-      listSort xs = listFoldr listInsert [] xs
-      listSortInsert key x xs = case xs of
-          [] -> x :: []
-          h :: t -> if key x <= key h then x :: h :: t else h :: listSortInsert key x t
-      listSortBy key xs = listFoldr (listSortInsert key) [] xs
-      listIndexedHelp f i xs = case xs of
+      listMember x xs = case xs of
+          [] -> False
+          h :: t -> if x == h then True else listMember x t
+      listSplit xs a b = case xs of
+          [] -> ( a, b )
+          h :: t -> listSplit t b (h :: a)
+      listMerge xs ys = case xs of
+          [] -> ys
+          hx :: tx -> case ys of
+              [] -> xs
+              hy :: ty -> if hx <= hy then hx :: listMerge tx ys else hy :: listMerge xs ty
+      listSort xs = case xs of
           [] -> []
-          h :: t -> f i h :: listIndexedHelp f (i + 1) t
-      listIndexedMap f xs = listIndexedHelp f 0 xs
+          h :: t -> case t of
+              [] -> xs
+              _ -> case listSplit xs [] [] of
+                  ( left, right ) -> listMerge (listSort left) (listSort right)
+      listMergeBy key xs ys = case xs of
+          [] -> ys
+          hx :: tx -> case ys of
+              [] -> xs
+              hy :: ty -> if key hx <= key hy then hx :: listMergeBy key tx ys else hy :: listMergeBy key xs ty
+      listSortBy key xs = case xs of
+          [] -> []
+          h :: t -> case t of
+              [] -> xs
+              _ -> case listSplit xs [] [] of
+                  ( left, right ) -> listMergeBy key (listSortBy key left) (listSortBy key right)
+      listIndexedAcc f i xs acc = case xs of
+          [] -> listReverse acc
+          h :: t -> listIndexedAcc f (i + 1) t (f i h :: acc)
+      listIndexedMap f xs = listIndexedAcc f 0 xs []
       listHead xs = case xs of
           [] -> Nothing
           h :: t -> Just h
@@ -120,7 +166,7 @@ final class WasmPrelude {
                           [] -> []
                           hv :: tv -> f hx hy hz hw hv :: listMap5 f tx ty tz tw tv
       stringIsEmpty s = String.length s == 0
-      stringRepeat n s = if n <= 0 then "" else String.append s (stringRepeat (n - 1) s)
+      stringRepeat n s = if n <= 0 then "" else if n == 1 then s else if modBy 2 n == 0 then let half = stringRepeat (n // 2) s in String.append half half else String.append s (stringRepeat (n - 1) s)
       stringConcat xs = listFoldr (\\x acc -> String.append x acc) "" xs
       stringJoin sep xs = case xs of
           [] -> ""
@@ -353,4 +399,115 @@ final class WasmPrelude {
           Map.entry("Result.map", "resultMap"),
           Map.entry("Basics.identity", "identity"),
           Map.entry("Basics.always", "always"));
+
+  private static volatile List<Decl> cachedDecls;
+  private static volatile Map<String, Decl> declByName;
+  private static volatile Map<String, Set<String>> preludeDeps;
+
+  /** Cached parsed AST declarations for {@link #SOURCE}. */
+  static List<Decl> parsedDecls() {
+    List<Decl> d = cachedDecls;
+    if (d != null) return d;
+    List<Decl> parsed = List.copyOf(Parser.parseModule(SOURCE).decls());
+    Map<String, Decl> byName = new HashMap<>(parsed.size() * 2);
+    for (Decl decl : parsed) {
+      if (decl instanceof Decl.Value v) byName.put(v.name(), decl);
+    }
+    Map<String, Set<String>> deps = new HashMap<>(parsed.size() * 2);
+    for (Decl decl : parsed) {
+      if (decl instanceof Decl.Value v) {
+        Set<String> refs = new HashSet<>();
+        collectPreludeRefs(v.body(), byName.keySet(), refs);
+        deps.put(v.name(), refs);
+      }
+    }
+    declByName = byName;
+    preludeDeps = deps;
+    cachedDecls = parsed;
+    return parsed;
+  }
+
+  /**
+   * Returns only the prelude declarations transitively reachable from {@code userDecls}. Eliminates
+   * type-checking, lambda-lifting, and emitting ~85 unused prelude functions on typical modules.
+   */
+  static List<Decl> reachableDecls(List<Decl> userDecls) {
+    List<Decl> all = parsedDecls();
+    Set<String> preludeNames = declByName.keySet();
+    Set<String> needed = new HashSet<>();
+    for (Decl d : userDecls) {
+      if (d instanceof Decl.Value v) {
+        collectPreludeRefs(v.body(), preludeNames, needed);
+      }
+    }
+    if (needed.isEmpty()) return List.of();
+    Deque<String> work = new ArrayDeque<>(needed);
+    while (!work.isEmpty()) {
+      String cur = work.poll();
+      Set<String> next = preludeDeps.get(cur);
+      if (next != null) {
+        for (String n : next) {
+          if (needed.add(n)) work.add(n);
+        }
+      }
+    }
+    List<Decl> out = new ArrayList<>(needed.size());
+    for (Decl d : all) {
+      if (d instanceof Decl.Value v && needed.contains(v.name())) out.add(d);
+    }
+    return out;
+  }
+
+  private static void collectPreludeRefs(Expr e, Set<String> preludeNames, Set<String> out) {
+    switch (e) {
+      case Expr.Var v -> {
+        if (v.module() != null) {
+          String mapped = NAMES.get(v.module() + "." + v.name());
+          if (mapped != null) out.add(mapped);
+        } else if (preludeNames.contains(v.name())) {
+          out.add(v.name());
+        }
+      }
+      case Expr.App a -> {
+        collectPreludeRefs(a.fn(), preludeNames, out);
+        collectPreludeRefs(a.arg(), preludeNames, out);
+      }
+      case Expr.BinOp b -> {
+        if ("++".equals(b.op())) out.add("listAppend");
+        collectPreludeRefs(b.left(), preludeNames, out);
+        collectPreludeRefs(b.right(), preludeNames, out);
+      }
+      case Expr.If i -> {
+        collectPreludeRefs(i.cond(), preludeNames, out);
+        collectPreludeRefs(i.thenBranch(), preludeNames, out);
+        collectPreludeRefs(i.elseBranch(), preludeNames, out);
+      }
+      case Expr.Negate n -> collectPreludeRefs(n.operand(), preludeNames, out);
+      case Expr.Lambda l -> collectPreludeRefs(l.body(), preludeNames, out);
+      case Expr.Let l -> {
+        for (Decl d : l.defs()) {
+          if (d instanceof Decl.Value v) collectPreludeRefs(v.body(), preludeNames, out);
+        }
+        collectPreludeRefs(l.body(), preludeNames, out);
+      }
+      case Expr.Case c -> {
+        collectPreludeRefs(c.scrutinee(), preludeNames, out);
+        for (Expr.Case.Branch br : c.branches()) collectPreludeRefs(br.body(), preludeNames, out);
+      }
+      case Expr.ListLit l -> {
+        for (Expr it : l.items()) collectPreludeRefs(it, preludeNames, out);
+      }
+      case Expr.Tuple t -> {
+        for (Expr it : t.items()) collectPreludeRefs(it, preludeNames, out);
+      }
+      case Expr.Record r -> {
+        for (Expr.Record.Field f : r.fields()) collectPreludeRefs(f.value(), preludeNames, out);
+      }
+      case Expr.RecordAccess a -> collectPreludeRefs(a.target(), preludeNames, out);
+      case Expr.RecordUpdate u -> {
+        for (Expr.Record.Field f : u.fields()) collectPreludeRefs(f.value(), preludeNames, out);
+      }
+      default -> {}
+    }
+  }
 }

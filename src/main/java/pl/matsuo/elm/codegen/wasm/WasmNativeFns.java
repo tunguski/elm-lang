@@ -468,26 +468,10 @@ final class WasmNativeFns {
     b.write(0x37);
     leb(b, 3);
     leb(b, 0);
-    // copy loop: result[8 + i] = str[8 + start + i] for i in 0..count
-    i32c(b, 0);
-    lset(b, 6);
-    b.write(0x02);
-    b.write(0x40);
-    b.write(0x03);
-    b.write(0x40);
-    lget(b, 6);
-    lget(b, 4);
-    b.write(0xA7);
-    b.write(0x4F); // i >= count ?
-    b.write(0x0D);
-    leb(b, 1);
-    // dest = result + 8 + i
+    // memory.copy(dest = result + 8, src = str + 8 + start, len = count)
     lget(b, 5);
     i32c(b, 8);
     b.write(0x6A);
-    lget(b, 6);
-    b.write(0x6A);
-    // src byte = load8(str + 8 + start + i)
     lget(b, 1);
     b.write(0xA7);
     i32c(b, 8);
@@ -495,22 +479,12 @@ final class WasmNativeFns {
     lget(b, 3);
     b.write(0xA7);
     b.write(0x6A);
-    lget(b, 6);
-    b.write(0x6A);
-    b.write(0x2D);
-    leb(b, 0);
-    leb(b, 0);
-    b.write(0x3A);
-    leb(b, 0);
-    leb(b, 0);
-    lget(b, 6);
-    i32c(b, 1);
-    b.write(0x6A);
-    lset(b, 6);
-    b.write(0x0C);
-    leb(b, 0);
-    b.write(0x0B);
-    b.write(0x0B);
+    lget(b, 4);
+    b.write(0xA7);
+    b.write(0xFC);
+    leb(b, 10); // memory.copy
+    b.write(0x00);
+    b.write(0x00);
     lget(b, 5);
     b.write(0xAD);
     return entry(b, new int[][] {{3, I64}, {4, I32}});
@@ -604,19 +578,49 @@ final class WasmNativeFns {
   }
 
   /**
+   * {@code $growHeap() -> i64}: slow-path helper called by {@code bumpHeap} when {@code $hp > $hlim}.
+   * Grows linear memory by the exact page deficit and updates {@code $hlim} (global 1).
+   */
+  static byte[] growHeapEntry() {
+    ByteArrayOutputStream b = new ByteArrayOutputStream();
+    // local 0 (i32): delta = (($hp + 65535) >>> 16) - memory.size
+    b.write(0x23); leb(b, 0);
+    i32c(b, 65535); b.write(0x6A);
+    i32c(b, 16); b.write(0x76);
+    b.write(0x3F); b.write(0x00);
+    b.write(0x6B);
+    lset(b, 0);
+    lget(b, 0); i32c(b, 0); b.write(0x4A); // delta > 0 ?
+    b.write(0x04); b.write(0x40);
+    lget(b, 0); b.write(0x40); b.write(0x00); b.write(0x1A); // memory.grow(delta); drop
+    b.write(0x0B);
+    // $hlim = memory.size << 16
+    b.write(0x3F); b.write(0x00);
+    i32c(b, 16); b.write(0x74);
+    b.write(0x24); leb(b, 1);
+    b.write(0x42); sleb(b, 0);
+    return entry(b, new int[][] {{1, I32}});
+  }
+
+  /**
    * {@code $apply(clo, arg) -> i64}: the closure runtime. A closure is a heap block {@code {funcIdx,
-   * arity, count, slot…}}. Applying copies it with one more slot; once {@code count} reaches {@code
-   * arity} the underlying function is invoked via {@code call_indirect} (dispatched on the arity over
-   * the arities that exist), otherwise the larger closure is returned. {@code arityTypes} maps each
-   * callable arity to its wasm function-type index.
+   * arity, count, slot…}}. Fast path: when {@code count + 1 == arity} (saturated application),
+   * invokes the target directly via {@code return_call_indirect} with zero heap allocation and
+   * O(1) stack. Only under-saturated partial applications allocate a larger closure.
    */
   static byte[] applyEntry(java.util.SortedMap<Integer, Integer> arityTypes) {
     ByteArrayOutputStream b = new ByteArrayOutputStream();
-    // funcIdx/arity/count from the closure header.
-    lget(b, 0); b.write(0xA7); nload64(b, 0); lset(b, 2);
-    lget(b, 0); b.write(0xA7); nload64(b, 8); lset(b, 3);
-    lget(b, 0); b.write(0xA7); nload64(b, 16); lset(b, 4);
-    // newClo = $hp; bytes = (4 + (i32)count) * 8; $hp += bytes
+    // locals: funcIdx(2), arity(3), count(4) : i64; newClo(5), clo32(6), bytes(7), delta(8) : i32
+    lget(b, 0); b.write(0xA7); lset(b, 6); // clo32 = wrap(clo)
+    lget(b, 6); nload64(b, 0); lset(b, 2); // funcIdx
+    lget(b, 6); nload64(b, 8); lset(b, 3); // arity
+    lget(b, 6); nload64(b, 16); lset(b, 4); // count
+    // Fast path: saturated call (count + 1 == arity) -> zero allocation, return_call_indirect!
+    lget(b, 4); b.write(0x42); sleb(b, 1); b.write(0x7C); lget(b, 3); b.write(0x51);
+    b.write(0x04); b.write(0x40); // if (void) — every branch returns via return_call_indirect
+    emitDispatch(b, new ArrayList<>(arityTypes.entrySet()), 0);
+    b.write(0x0B); // end if
+    // Slow path (under-saturated): allocate newClo = $hp; bytes = (4 + (i32)count) * 8; $hp += bytes
     b.write(0x23); leb(b, 0); lset(b, 5);
     i32c(b, 4); lget(b, 4); b.write(0xA7); b.write(0x6A); i32c(b, 8); b.write(0x6C); lset(b, 7);
     lget(b, 5); lget(b, 7); b.write(0x6A); b.write(0x24); leb(b, 0);
@@ -629,30 +633,20 @@ final class WasmNativeFns {
     lget(b, 5); lget(b, 2); nstore64(b, 0);
     lget(b, 5); lget(b, 3); nstore64(b, 8);
     lget(b, 5); lget(b, 4); b.write(0x42); sleb(b, 1); b.write(0x7C); nstore64(b, 16);
-    // copy slots 0..count-1
-    i32c(b, 0); lset(b, 6);
-    b.write(0x02); b.write(0x40); b.write(0x03); b.write(0x40);
-    lget(b, 6); lget(b, 4); b.write(0xA7); b.write(0x4F); b.write(0x0D); leb(b, 1);
-    lget(b, 5); i32c(b, 24); b.write(0x6A); lget(b, 6); i32c(b, 8); b.write(0x6C); b.write(0x6A); // dest
-    lget(b, 0); b.write(0xA7); i32c(b, 24); b.write(0x6A); lget(b, 6); i32c(b, 8); b.write(0x6C);
-    b.write(0x6A); nload64(b, 0); // value from clo
-    nstore64(b, 0);
-    lget(b, 6); i32c(b, 1); b.write(0x6A); lset(b, 6);
-    b.write(0x0C); leb(b, 0); b.write(0x0B); b.write(0x0B);
+    // copy existing slots 0..count-1 via memory.copy(newClo + 24, clo32 + 24, count * 8)
+    lget(b, 5); i32c(b, 24); b.write(0x6A);
+    lget(b, 6); i32c(b, 24); b.write(0x6A);
+    lget(b, 4); b.write(0xA7); i32c(b, 8); b.write(0x6C);
+    b.write(0xFC); leb(b, 10); b.write(0x00); b.write(0x00);
     // newClo slot[count] = arg
     lget(b, 5); i32c(b, 24); b.write(0x6A); lget(b, 4); b.write(0xA7); i32c(b, 8); b.write(0x6C); b.write(0x6A);
     lget(b, 1); nstore64(b, 0);
-    // if count+1 == arity: invoke; else return newClo
-    lget(b, 4); b.write(0x42); sleb(b, 1); b.write(0x7C); lget(b, 3); b.write(0x51);
-    b.write(0x04); b.write(0x7E); // if (result i64)
-    emitDispatch(b, new ArrayList<>(arityTypes.entrySet()), 0);
-    b.write(0x05); // else
-    lget(b, 5); b.write(0xAD); // newClo as i64 pointer
-    b.write(0x0B); // end if
+    lget(b, 5); b.write(0xAD); // return newClo as i64 pointer
     return entry(b, new int[][] {{3, I64}, {4, I32}});
   }
 
-  /** Emits the arity-dispatch if/else chain inside {@code $apply}, invoking via call_indirect. */
+  /** Emits the saturated arity-dispatch inside {@code $apply}, using {@code return_call_indirect}
+   *  with slots loaded directly from {@code clo32} (local 6) and the final argument from local 1. */
   static void emitDispatch(
       ByteArrayOutputStream b, List<Map.Entry<Integer, Integer>> arities, int idx) {
     if (idx >= arities.size()) {
@@ -662,12 +656,13 @@ final class WasmNativeFns {
     int arity = arities.get(idx).getKey();
     int typeIdx = arities.get(idx).getValue();
     lget(b, 3); b.write(0x42); sleb(b, arity); b.write(0x51); // arity == a ?
-    b.write(0x04); b.write(0x7E); // if (result i64)
-    for (int k = 0; k < arity; k++) {
-      lget(b, 5); i32c(b, 24 + 8 * k); b.write(0x6A); nload64(b, 0); // slot k
+    b.write(0x04); b.write(0x40); // if (void)
+    for (int k = 0; k < arity - 1; k++) {
+      lget(b, 6); nload64(b, 24 + 8 * k); // slot k directly from clo
     }
+    lget(b, 1); // final arg
     lget(b, 2); b.write(0xA7); // funcIdx as table index
-    b.write(0x11); leb(b, typeIdx); leb(b, 0); // call_indirect
+    b.write(0x13); leb(b, typeIdx); leb(b, 0); // return_call_indirect
     b.write(0x05); // else
     emitDispatch(b, arities, idx + 1);
     b.write(0x0B); // end if
@@ -718,27 +713,21 @@ final class WasmNativeFns {
     b.write(0x3F); b.write(0x00); b.write(0x6B); lset(b, 8);
     lget(b, 8); i32c(b, 0); b.write(0x4A); b.write(0x04); b.write(0x40);
     lget(b, 8); b.write(0x40); b.write(0x00); b.write(0x1A); b.write(0x0B);
-    lget(b, 6); lget(b, 3); nstore64(b, 0); // dst[0] = count
+    // Copy entire record via memory.copy(dst, src, bytes), then overwrite the matching field value.
+    lget(b, 6); lget(b, 5); lget(b, 7);
+    b.write(0xFC); leb(b, 10); b.write(0x00); b.write(0x00);
     i32c(b, 0); lset(b, 4); // i = 0
     b.write(0x02); b.write(0x40); b.write(0x03); b.write(0x40);
     lget(b, 4); lget(b, 3); b.write(0xA7); b.write(0x4F); b.write(0x0D); leb(b, 1); // i>=count -> exit
-    // copy id: dst[8+8i] = src[8+8i]
-    lget(b, 6); i32c(b, 8); b.write(0x6A); lget(b, 4); i32c(b, 8); b.write(0x6C); b.write(0x6A); // dst id addr
-    lget(b, 5); i32c(b, 8); b.write(0x6A); lget(b, 4); i32c(b, 8); b.write(0x6C); b.write(0x6A); nload64(b, 0); // src id
-    nstore64(b, 0);
-    // dst value addr = dst + 8 + 8*count + 8i
+    // if src[8 + 8i] == fieldId: dst[8 + 8*count + 8i] = val; break
+    lget(b, 5); i32c(b, 8); b.write(0x6A); lget(b, 4); i32c(b, 8); b.write(0x6C); b.write(0x6A); nload64(b, 0);
+    lget(b, 1); b.write(0x51);
+    b.write(0x04); b.write(0x40);
     lget(b, 6); i32c(b, 8); b.write(0x6A); lget(b, 3); b.write(0xA7); i32c(b, 8); b.write(0x6C); b.write(0x6A);
     lget(b, 4); i32c(b, 8); b.write(0x6C); b.write(0x6A);
-    // value: if src id_i == fieldId then val else src value_i
-    lget(b, 5); i32c(b, 8); b.write(0x6A); lget(b, 4); i32c(b, 8); b.write(0x6C); b.write(0x6A); nload64(b, 0); // src id_i
-    lget(b, 1); b.write(0x51); // == fieldId
-    b.write(0x04); b.write(0x7E); // if (result i64)
-    lget(b, 2); // val
-    b.write(0x05); // else
-    lget(b, 5); i32c(b, 8); b.write(0x6A); lget(b, 3); b.write(0xA7); i32c(b, 8); b.write(0x6C); b.write(0x6A);
-    lget(b, 4); i32c(b, 8); b.write(0x6C); b.write(0x6A); nload64(b, 0); // src value_i
-    b.write(0x0B); // end if
-    nstore64(b, 0); // store the chosen value at dst value addr
+    lget(b, 2); nstore64(b, 0);
+    b.write(0x0C); leb(b, 2); // break out of block
+    b.write(0x0B);
     lget(b, 4); i32c(b, 1); b.write(0x6A); lset(b, 4); // i++
     b.write(0x0C); leb(b, 0); b.write(0x0B); b.write(0x0B);
     lget(b, 6); b.write(0xAD); // return dst as i64 pointer
@@ -763,6 +752,16 @@ final class WasmNativeFns {
   /** {@code $strEq(a, b) -> i64}: 1 if the two strings have equal length and bytes, else 0. */
   static byte[] strEqEntry() {
     ByteArrayOutputStream b = new ByteArrayOutputStream();
+    // Fast path: identical pointer -> equal in O(1)
+    lget(b, 0);
+    lget(b, 1);
+    b.write(0x51); // i64.eq
+    b.write(0x04);
+    b.write(0x40);
+    b.write(0x42);
+    sleb(b, 1);
+    b.write(0x0F); // return 1
+    b.write(0x0B);
     // locals (after params a=0, b=1): lenA=2 (i64), i=3, baseA=4, baseB=5 (i32)
     lget(b, 0);
     b.write(0xA7);
@@ -912,19 +911,7 @@ final class WasmNativeFns {
    */
   static void copyLoop(
       ByteArrayOutputStream b, int unused, int srcParam, int lenLocal, int destLenOffsetLocal) {
-    i32c(b, 0);
-    lset(b, 5); // i = 0
-    b.write(0x02);
-    b.write(0x40); // block
-    b.write(0x03);
-    b.write(0x40); // loop
-    lget(b, 5);
-    lget(b, lenLocal);
-    b.write(0xA7);
-    b.write(0x4F); // i >= (i32)len ?
-    b.write(0x0D);
-    leb(b, 1); // br_if 1
-    // dest = result + 8 + [destLenOffset] + i
+    // dest = result + 8 + [destLenOffset]
     lget(b, 4);
     i32c(b, 8);
     b.write(0x6A);
@@ -933,29 +920,19 @@ final class WasmNativeFns {
       b.write(0xA7);
       b.write(0x6A);
     }
-    lget(b, 5);
-    b.write(0x6A);
-    // src = wrap(srcParam) + 8 + i ; then load8
+    // src = wrap(srcParam) + 8
     lget(b, srcParam);
     b.write(0xA7);
     i32c(b, 8);
     b.write(0x6A);
-    lget(b, 5);
-    b.write(0x6A);
-    b.write(0x2D);
-    leb(b, 0);
-    leb(b, 0); // load8(src)
-    b.write(0x3A);
-    leb(b, 0);
-    leb(b, 0); // store8(dest, byte)
-    lget(b, 5);
-    i32c(b, 1);
-    b.write(0x6A);
-    lset(b, 5); // i++
-    b.write(0x0C);
-    leb(b, 0); // br 0
-    b.write(0x0B);
-    b.write(0x0B); // end loop, end block
+    // len = (i32)lenLocal
+    lget(b, lenLocal);
+    b.write(0xA7);
+    // memory.copy 0 0
+    b.write(0xFC);
+    leb(b, 10);
+    b.write(0x00);
+    b.write(0x00);
   }
 
   /** Wraps a pre-assembled function body in a code entry: locals declaration + body + end, size-led. */

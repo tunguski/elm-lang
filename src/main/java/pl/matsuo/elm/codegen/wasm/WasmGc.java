@@ -771,6 +771,63 @@ public final class WasmGc {
    * appears in a signature or inferred sub-expression type, innermost first, so that nested tuples
    * always have a lower index than the tuples that contain them.
    */
+  /**
+   * Pool of immutable module globals for interned string literals and nullary boxed ADT values.
+   * Initialized once at module instantiation via constant expressions ({@code array.new_fixed} /
+   * {@code struct.new}) so runtime code loads them with a 2-byte {@code global.get} and zero heap
+   * allocation.
+   */
+  private static final class ConstGlobals {
+    record Entry(W type, byte[] initExpr) {}
+    private final List<Entry> entries = new ArrayList<>();
+    private final Map<String, Integer> strings = new HashMap<>();
+    private final Map<Long, Integer> nullaryAdts = new HashMap<>();
+
+    int stringGlobal(String s, int strTypeIdx) {
+      String key = strTypeIdx + ":" + s;
+      Integer existing = strings.get(key);
+      if (existing != null) return existing;
+      byte[] bytes = s.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+      ByteArrayOutputStream init = new ByteArrayOutputStream(bytes.length * 3 + 8);
+      for (byte b : bytes) {
+        init.write(0x41);
+        sleb(init, b & 0xFF);
+      }
+      init.write(0xFB);
+      init.write(0x08); // array.new_fixed
+      leb(init, strTypeIdx);
+      leb(init, bytes.length);
+      int idx = entries.size();
+      entries.add(new Entry(new Ref(strTypeIdx), init.toByteArray()));
+      strings.put(key, idx);
+      return idx;
+    }
+
+    int nullaryAdtGlobal(int subTypeIdx, int tag) {
+      long key = (((long) subTypeIdx) << 32) | (tag & 0xFFFFFFFFL);
+      Integer existing = nullaryAdts.get(key);
+      if (existing != null) return existing;
+      ByteArrayOutputStream init = new ByteArrayOutputStream(12);
+      init.write(0x41);
+      sleb(init, tag);
+      init.write(0xFB);
+      init.write(0x00); // struct.new
+      leb(init, subTypeIdx);
+      int idx = entries.size();
+      entries.add(new Entry(new Ref(subTypeIdx), init.toByteArray()));
+      nullaryAdts.put(key, idx);
+      return idx;
+    }
+
+    boolean isEmpty() {
+      return entries.isEmpty();
+    }
+
+    List<Entry> entries() {
+      return entries;
+    }
+  }
+
   private static final class Gen {
     private final Map<String, int[]> funcs; // name -> {index, arity}
     private final Map<String, W> funcResult; // name -> result type
@@ -780,6 +837,7 @@ public final class WasmGc {
     private final Map<String, Integer> wrappers; // top-level fn name -> its closure-wrapper func index
     private final Map<String, ClosurePlan> valueClosures; // multi-arg fn name -> its eta closure plan
     private final Map<Expr.App, ClosurePlan> partialClosures; // partial-call node -> its eta closure
+    private final ConstGlobals constGlobals;
     private final List<String> captureNames; // captured locals to bind from env (closure bodies)
     private final int captureVariant; // the closure subtype to ref.cast env to, or -1
     private final Map<String, Integer> locals = new HashMap<>();
@@ -790,7 +848,8 @@ public final class WasmGc {
 
     Gen(Map<String, int[]> funcs, Map<String, W> funcResult, Map<Expr, Ty> nodeTypes, Tuples tuples,
         Map<Expr.Lambda, ClosurePlan> lifted, Map<String, Integer> wrappers,
-        Map<String, ClosurePlan> valueClosures, Map<Expr.App, ClosurePlan> partialClosures, Func f) {
+        Map<String, ClosurePlan> valueClosures, Map<Expr.App, ClosurePlan> partialClosures,
+        ConstGlobals constGlobals, Func f) {
       this.funcs = funcs;
       this.funcResult = funcResult;
       this.nodeTypes = nodeTypes;
@@ -799,6 +858,7 @@ public final class WasmGc {
       this.wrappers = wrappers;
       this.valueClosures = valueClosures;
       this.partialClosures = partialClosures;
+      this.constGlobals = constGlobals;
       this.captureNames = f.captureNames();
       this.captureVariant = f.captureVariant();
       this.numParams = f.params().size();
@@ -884,26 +944,29 @@ public final class WasmGc {
           sleb(code, tuples.tagOf(c.name())); // a nullary custom-type constructor is its i64 tag
         }
         case Expr.Ctor c when tuples.variantOf(c.name()) != null -> {
-          // A nullary boxed constructor: struct.new $variant (just the i32 tag).
+          // A nullary boxed constructor: interned immutable module global (zero allocation).
           int[] v = tuples.variantOf(c.name());
-          code.write(0x41);
-          sleb(code, v[1]); // i32.const tag
-          code.write(0xFB);
-          code.write(0x00);
-          leb(code, v[0]); // struct.new subtype
+          code.write(0x23); // global.get
+          leb(code, constGlobals.nullaryAdtGlobal(v[0], v[1]));
         }
         case Expr.FloatLit lit -> emitF64(lit.value());
         case Expr.StrLit lit -> {
-          // array.new_fixed $str <bytes…>: push each UTF-8 byte as an i32, then build the array.
           byte[] bytes = lit.value().getBytes(java.nio.charset.StandardCharsets.UTF_8);
-          for (byte b : bytes) {
-            code.write(0x41); // i32.const
-            sleb(code, b & 0xFF);
+          int strType = tupleIndex(nodeType(lit));
+          if (bytes.length <= 1024) {
+            // Interned immutable module global: initialized once at module load, zero runtime alloc.
+            code.write(0x23); // global.get
+            leb(code, constGlobals.stringGlobal(lit.value(), strType));
+          } else {
+            for (byte b : bytes) {
+              code.write(0x41); // i32.const
+              sleb(code, b & 0xFF);
+            }
+            code.write(0xFB);
+            code.write(0x08); // array.new_fixed
+            leb(code, strType);
+            leb(code, bytes.length);
           }
-          code.write(0xFB);
-          code.write(0x08); // array.new_fixed
-          leb(code, tupleIndex(nodeType(lit)));
-          leb(code, bytes.length);
         }
         case Expr.Negate n -> {
           if (isFloat(n)) {
@@ -1166,14 +1229,24 @@ public final class WasmGc {
         switch (b.op()) {
           case "&&" -> {
             boolGen(b.left());
+            code.write(0x04);
+            code.write(0x7F); // if (result i32)
             boolGen(b.right());
-            code.write(0x71);
+            code.write(0x05);
+            code.write(0x41);
+            sleb(code, 0);
+            code.write(0x0B);
             return;
           }
           case "||" -> {
             boolGen(b.left());
+            code.write(0x04);
+            code.write(0x7F); // if (result i32)
+            code.write(0x41);
+            sleb(code, 1);
+            code.write(0x05);
             boolGen(b.right());
-            code.write(0x72);
+            code.write(0x0B);
             return;
           }
           case "<", ">", "<=", ">=", "==", "/=" -> {
@@ -1473,6 +1546,32 @@ public final class WasmGc {
         emitClosure(partialClosures.get(app));
         return;
       }
+      // Beta-reduction for immediately-applied lambdas `(\x y -> body) a b`: bind parameters
+      // directly to locals without allocating a GC closure struct or invoking call_ref.
+      if (head instanceof Expr.Lambda lam
+          && lam.params().size() == args.size()
+          && lam.params().stream().allMatch(p -> p instanceof Pattern.Var)
+          && args.stream().allMatch(nodeTypes::containsKey)) {
+        int[] argLocals = new int[args.size()];
+        W[] argWs = new W[args.size()];
+        for (int i = 0; i < args.size(); i++) {
+          argWs[i] = wOf(nodeType(args.get(i)), tuples);
+          gen(args.get(i));
+          argLocals[i] = freshLocal("$beta" + code.size() + "_" + i, argWs[i]);
+          setLocal(argLocals[i]);
+        }
+        Map<String, Integer> savedL = new HashMap<>(locals);
+        Map<String, W> savedT = new HashMap<>(localTypes);
+        for (int i = 0; i < args.size(); i++) {
+          String pname = ((Pattern.Var) lam.params().get(i)).name();
+          locals.put(pname, argLocals[i]);
+          localTypes.put(pname, argWs[i]);
+        }
+        if (tail) tailGen(lam.body());
+        else gen(lam.body());
+        restoreScope(savedL, savedT);
+        return;
+      }
       // Tuple.first / Tuple.second on a pair: struct.get on the tuple's struct type.
       if (head instanceof Expr.Var v
           && "Tuple".equals(v.module())
@@ -1655,8 +1754,8 @@ public final class WasmGc {
       code.write(0x0B);
     }
 
-    /** A {@code case} over a nullary custom type: a chain of {@code i64.eq} tests on the tag, with a
-     *  trailing wildcard/last branch as the default. */
+    /** A {@code case} over a nullary custom type: uses {@code br_table} when ≥3 branches cover a
+     *  dense tag range, otherwise a chain of {@code i64.eq} tests on the tag. */
     private void enumCase(Expr.Case c, java.util.function.Consumer<Expr> body) {
       int s = freshLocal("$tag" + code.size(), INT);
       gen(c.scrutinee());
@@ -1664,7 +1763,83 @@ public final class WasmGc {
       leb(code, s);
       W result = wOf(nodeType(c), tuples);
       List<Expr.Case.Branch> branches = c.branches();
+      if (tryEmitEnumBrTable(branches, s, result, body)) {
+        return;
+      }
       emitEnumChain(branches, 0, s, result, body);
+    }
+
+    private boolean tryEmitEnumBrTable(
+        List<Expr.Case.Branch> branches, int s, W result, java.util.function.Consumer<Expr> body) {
+      if (branches.size() < 3) return false;
+      List<Expr.Case.Branch> tagged = new ArrayList<>();
+      List<Integer> tags = new ArrayList<>();
+      Expr.Case.Branch defaultBr = null;
+      int maxTag = -1;
+      for (int i = 0; i < branches.size(); i++) {
+        Expr.Case.Branch br = branches.get(i);
+        Pattern p = br.pattern();
+        if (p instanceof Pattern.Wildcard || p instanceof Pattern.Var) {
+          defaultBr = br;
+          break;
+        }
+        if (!(p instanceof Pattern.Ctor ct)) return false;
+        Long t = tuples.tagOf(ct.name());
+        if (t == null || t < 0 || t > 64) return false;
+        int ti = t.intValue();
+        if (tags.contains(ti)) return false;
+        tags.add(ti);
+        tagged.add(br);
+        if (ti > maxTag) maxTag = ti;
+      }
+      if (tagged.size() < 3) return false;
+      int[] tableTargets = new int[maxTag + 1];
+      java.util.Arrays.fill(tableTargets, -1);
+      for (int i = 0; i < tagged.size(); i++) {
+        tableTargets[tags.get(i)] = i;
+      }
+      int defaultTarget;
+      if (defaultBr != null) {
+        defaultTarget = tagged.size();
+        for (int t = 0; t <= maxTag; t++) {
+          if (tableTargets[t] < 0) tableTargets[t] = defaultTarget;
+        }
+      } else {
+        for (int t = 0; t <= maxTag; t++) {
+          if (tableTargets[t] < 0) return false;
+        }
+        defaultTarget = tagged.size() - 1;
+      }
+      int blockCount = tagged.size() + (defaultBr != null ? 1 : 0);
+      // Outer $done block (result R)
+      code.write(0x02);
+      writeType(code, result);
+      for (int k = 0; k < blockCount; k++) {
+        code.write(0x02);
+        code.write(0x40); // void block
+      }
+      // Dispatch on (i32.wrap_i64 s)
+      get(s);
+      code.write(0xA7);
+      code.write(0x0E); // br_table
+      leb(code, tableTargets.length);
+      for (int target : tableTargets) leb(code, target);
+      leb(code, defaultTarget);
+      for (int i = 0; i < tagged.size(); i++) {
+        code.write(0x0B); // end block i
+        body.accept(tagged.get(i).body());
+        int depthToDone = blockCount - 1 - i;
+        if (depthToDone > 0) {
+          code.write(0x0C);
+          leb(code, depthToDone);
+        }
+      }
+      if (defaultBr != null) {
+        code.write(0x0B); // end default block
+        body.accept(defaultBr.body());
+      }
+      code.write(0x0B); // end $done
+      return true;
     }
 
     private void emitEnumChain(
@@ -1698,20 +1873,111 @@ public final class WasmGc {
       code.write(0x0B);
     }
 
-    /** A {@code case} over a boxed (argument-carrying) custom type: read the i32 tag from the base
-     * struct, then a chain of {@code i32.eq} tests; the matching branch {@code ref.cast}s to the
-     * constructor's subtype and binds its argument fields. */
+    /** A {@code case} over a boxed (argument-carrying) custom type: loads the i32 tag ONCE from
+     *  the base struct, dispatches via {@code br_table} (for ≥3 dense variants) or {@code i32.eq},
+     *  then {@code ref.cast}s to the matching constructor's subtype and binds its argument fields. */
     private void adtCase(Expr.Case c, java.util.function.Consumer<Expr> body) {
       int base = tuples.adtBaseIndex();
       int s = freshLocal("$adt" + code.size(), new Ref(base));
       gen(c.scrutinee());
       code.write(0x21);
       leb(code, s);
-      emitAdtChain(c.branches(), 0, s, base, wOf(nodeType(c), tuples), body);
+      // Load the i32 tag once instead of repeating `struct.get base 0` on every branch.
+      int tagLocal = freshLocal("$adttag" + code.size(), new Sca(0x7F));
+      code.write(0x20);
+      leb(code, s);
+      code.write(0xFB);
+      code.write(0x02);
+      leb(code, base);
+      leb(code, 0);
+      code.write(0x21);
+      leb(code, tagLocal);
+      W result = wOf(nodeType(c), tuples);
+      if (tryEmitAdtBrTable(c.branches(), s, tagLocal, result, body)) {
+        return;
+      }
+      emitAdtChain(c.branches(), 0, s, tagLocal, result, body);
+    }
+
+    private boolean tryEmitAdtBrTable(
+        List<Expr.Case.Branch> branches, int s, int tagLocal, W result,
+        java.util.function.Consumer<Expr> body) {
+      if (branches.size() < 3) return false;
+      List<Expr.Case.Branch> tagged = new ArrayList<>();
+      List<int[]> variants = new ArrayList<>();
+      List<Integer> tags = new ArrayList<>();
+      Expr.Case.Branch defaultBr = null;
+      int maxTag = -1;
+      for (int i = 0; i < branches.size(); i++) {
+        Expr.Case.Branch br = branches.get(i);
+        Pattern p = br.pattern();
+        if (p instanceof Pattern.Wildcard || p instanceof Pattern.Var) {
+          defaultBr = br;
+          break;
+        }
+        if (!(p instanceof Pattern.Ctor ct)) return false;
+        int[] v = tuples.variantOf(ct.name());
+        if (v == null || v[1] < 0 || v[1] > 64) return false;
+        if (tags.contains(v[1])) return false;
+        tags.add(v[1]);
+        variants.add(v);
+        tagged.add(br);
+        if (v[1] > maxTag) maxTag = v[1];
+      }
+      if (tagged.size() < 3) return false;
+      int[] tableTargets = new int[maxTag + 1];
+      java.util.Arrays.fill(tableTargets, -1);
+      for (int i = 0; i < tagged.size(); i++) {
+        tableTargets[tags.get(i)] = i;
+      }
+      int defaultTarget;
+      if (defaultBr != null) {
+        defaultTarget = tagged.size();
+        for (int t = 0; t <= maxTag; t++) {
+          if (tableTargets[t] < 0) tableTargets[t] = defaultTarget;
+        }
+      } else {
+        for (int t = 0; t <= maxTag; t++) {
+          if (tableTargets[t] < 0) return false;
+        }
+        defaultTarget = tagged.size() - 1;
+      }
+      int blockCount = tagged.size() + (defaultBr != null ? 1 : 0);
+      code.write(0x02);
+      writeType(code, result);
+      for (int k = 0; k < blockCount; k++) {
+        code.write(0x02);
+        code.write(0x40);
+      }
+      code.write(0x20);
+      leb(code, tagLocal);
+      code.write(0x0E); // br_table
+      leb(code, tableTargets.length);
+      for (int target : tableTargets) leb(code, target);
+      leb(code, defaultTarget);
+      for (int i = 0; i < tagged.size(); i++) {
+        code.write(0x0B); // end block i
+        Map<String, Integer> savedL = new HashMap<>(locals);
+        Map<String, W> savedT = new HashMap<>(localTypes);
+        bindAdtArgs((Pattern.Ctor) tagged.get(i).pattern(), variants.get(i), s);
+        body.accept(tagged.get(i).body());
+        restoreScope(savedL, savedT);
+        int depthToDone = blockCount - 1 - i;
+        if (depthToDone > 0) {
+          code.write(0x0C);
+          leb(code, depthToDone);
+        }
+      }
+      if (defaultBr != null) {
+        code.write(0x0B); // end default block
+        body.accept(defaultBr.body());
+      }
+      code.write(0x0B); // end $done
+      return true;
     }
 
     private void emitAdtChain(
-        List<Expr.Case.Branch> branches, int i, int s, int base, W result,
+        List<Expr.Case.Branch> branches, int i, int s, int tagLocal, W result,
         java.util.function.Consumer<Expr> body) {
       Expr.Case.Branch br = branches.get(i);
       boolean last = i == branches.size() - 1;
@@ -1723,13 +1989,9 @@ public final class WasmGc {
       }
       Pattern.Ctor ct = (Pattern.Ctor) p;
       int[] v = tuples.variantOf(ct.name());
-      // local.get s; struct.get base 0 (tag); i32.const variantTag; i32.eq
+      // local.get tagLocal; i32.const variantTag; i32.eq
       code.write(0x20);
-      leb(code, s);
-      code.write(0xFB);
-      code.write(0x02);
-      leb(code, base);
-      leb(code, 0);
+      leb(code, tagLocal);
       code.write(0x41);
       sleb(code, v[1]);
       code.write(0x46); // i32.eq
@@ -1741,7 +2003,7 @@ public final class WasmGc {
       if (last) {
         code.write(0x00); // unreachable (a well-typed case is exhaustive)
       } else {
-        emitAdtChain(branches, i + 1, s, base, result, body);
+        emitAdtChain(branches, i + 1, s, tagLocal, result, body);
       }
       code.write(0x0B);
     }
@@ -1993,8 +2255,8 @@ public final class WasmGc {
           types.write(0x7F); // i32 tag
           types.write(0x00);
         } else if (def instanceof AdtVariantDef vd) {
-          // sub <base> struct { tag : i32, args… } — width-subtypes the base.
-          types.write(0x50);
+          // sub final <base> struct { tag : i32, args… } — leaf subtype enables fast ref.cast.
+          types.write(0x4F);
           leb(types, 1);
           leb(types, vd.baseIndex());
           types.write(0x5F);
@@ -2023,8 +2285,8 @@ public final class WasmGc {
           sleb(types, cb.ccIndex());
           types.write(0x00);
         } else if (def instanceof ClosVariantDef cv) {
-          // sub <base> struct { fn : (ref null cc), captures… } — a capturing lambda.
-          types.write(0x50);
+          // sub final <base> struct { fn : (ref null cc), captures… } — leaf closure subtype.
+          types.write(0x4F);
           leb(types, 1);
           leb(types, cv.baseIndex());
           types.write(0x5F);
@@ -2049,6 +2311,31 @@ public final class WasmGc {
     }
     section(out, 3, funcs);
 
+    // Compile all function bodies up front so interned string literals & nullary ADTs populate
+    // constGlobals before emitting the Global section (id 6).
+    ConstGlobals constGlobals = new ConstGlobals();
+    List<byte[]> compiledBodies = new ArrayList<>(funcList.size());
+    for (Func f : funcList) {
+      compiledBodies.add(
+          new Gen(
+                  table, funcResult, nodeTypes, tuples, lifted, wrappers, valueClosures,
+                  partialClosures, constGlobals, f)
+              .compile(f.body()));
+    }
+
+    // Global section (id 6): immutable interned string & nullary-ADT globals.
+    if (!constGlobals.isEmpty()) {
+      ByteArrayOutputStream globals = new ByteArrayOutputStream();
+      leb(globals, constGlobals.entries().size());
+      for (ConstGlobals.Entry ge : constGlobals.entries()) {
+        writeType(globals, ge.type());
+        globals.write(0x00); // immutable
+        globals.writeBytes(ge.initExpr());
+        globals.write(0x0B); // end
+      }
+      section(out, 6, globals);
+    }
+
     // Export section: each function by name, plus "main".
     ByteArrayOutputStream exports = new ByteArrayOutputStream();
     java.util.LinkedHashMap<String, Integer> names = new java.util.LinkedHashMap<>();
@@ -2066,10 +2353,8 @@ public final class WasmGc {
     // Code section.
     ByteArrayOutputStream code = new ByteArrayOutputStream();
     leb(code, funcList.size());
-    for (Func f : funcList) {
-      code.writeBytes(
-          new Gen(table, funcResult, nodeTypes, tuples, lifted, wrappers, valueClosures, partialClosures, f)
-              .compile(f.body()));
+    for (byte[] bodyBytes : compiledBodies) {
+      code.writeBytes(bodyBytes);
     }
     section(out, 10, code);
 

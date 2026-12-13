@@ -187,11 +187,10 @@ public final class WasmCompiler {
       decls.addAll(m.decls());
       imports.addAll(m.imports());
     }
-    // Append the standard-library prelude (when referenced) BEFORE inference, so its definitions are
-    // type-inferred too — string-building helpers like stringFromInt need their `++` to type as
-    // String. User decls come first, so a user definition of the same name still wins.
+    // Append only the transitively reachable standard-library prelude functions BEFORE inference,
+    // using the statically cached AST (eliminates re-parsing and compiling ~85 unused helpers).
     if (wantPrelude) {
-      decls.addAll(pl.matsuo.elm.parser.Parser.parseModule(WasmPrelude.SOURCE).decls());
+      decls.addAll(WasmPrelude.reachableDecls(decls));
     }
     for (Decl d : decls) {
       if (d instanceof Decl.Union u) {
@@ -455,6 +454,58 @@ public final class WasmCompiler {
 
   // --- per-function code generation --------------------------------------
 
+  /**
+   * Interned static data pool placed at the start of linear memory (address 16, 8-byte aligned)
+   * before {@code $hp}. Immutable string literals and nullary custom-type constructors live here so
+   * evaluating them emits a single {@code i64.const addr} with zero runtime allocation.
+   */
+  private static final class StaticData {
+    static final int BASE = 16;
+    private final ByteArrayOutputStream buf = new ByteArrayOutputStream();
+    private final Map<String, Integer> strings = new HashMap<>();
+    private final Map<Integer, Integer> nullaryTags = new HashMap<>();
+
+    int stringAddr(String s) {
+      Integer existing = strings.get(s);
+      if (existing != null) return existing;
+      int addr = BASE + buf.size();
+      byte[] utf8 = s.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+      writeI64LE(utf8.length);
+      buf.writeBytes(utf8);
+      pad8();
+      strings.put(s, addr);
+      return addr;
+    }
+
+    int nullaryCtorAddr(int tag) {
+      Integer existing = nullaryTags.get(tag);
+      if (existing != null) return existing;
+      int addr = BASE + buf.size();
+      writeI64LE(tag);
+      nullaryTags.put(tag, addr);
+      return addr;
+    }
+
+    int size() {
+      return buf.size();
+    }
+
+    byte[] toByteArray() {
+      return buf.toByteArray();
+    }
+
+    private void writeI64LE(long v) {
+      for (int i = 0; i < 8; i++) buf.write((int) ((v >>> (8 * i)) & 0xFF));
+    }
+
+    private void pad8() {
+      int rem = buf.size() & 7;
+      if (rem != 0) {
+        for (int i = rem; i < 8; i++) buf.write(0);
+      }
+    }
+  }
+
   private static final class FunctionGen {
     private final Map<String, Integer> locals = new HashMap<>(); // name -> local index
     private final Map<String, int[]> funcs; // function name -> {index, arity}
@@ -464,11 +515,14 @@ public final class WasmCompiler {
     private final Map<Expr, pl.matsuo.elm.types.Ty> nodeTypes; // inferred type per expression
     private final Map<Expr.Lambda, Lifted> lifted; // lambda -> its lifted top-level function
     private final Map<String, Integer> fieldIds; // record field name -> small global id (shared)
+    private final StaticData staticData;
+    private final String currentFuncName;
     private int localCount; // all locals are i64; params occupy 0..numParams-1
     private final int numParams;
     private final ByteArrayOutputStream code = new ByteArrayOutputStream();
 
     FunctionGen(
+        String currentFuncName,
         Map<String, int[]> funcs,
         List<String> params,
         Map<String, Integer> ctorTag,
@@ -476,7 +530,9 @@ public final class WasmCompiler {
         Map<Integer, Integer> arityType,
         Map<Expr, pl.matsuo.elm.types.Ty> nodeTypes,
         Map<Expr.Lambda, Lifted> lifted,
-        Map<String, Integer> fieldIds) {
+        Map<String, Integer> fieldIds,
+        StaticData staticData) {
+      this.currentFuncName = currentFuncName;
       this.funcs = funcs;
       this.ctorTag = ctorTag;
       this.ctorArity = ctorArity;
@@ -484,6 +540,7 @@ public final class WasmCompiler {
       this.nodeTypes = nodeTypes;
       this.lifted = lifted;
       this.fieldIds = fieldIds;
+      this.staticData = staticData;
       this.numParams = params.size();
       for (int i = 0; i < params.size(); i++) {
         locals.put(params.get(i), i);
@@ -683,35 +740,17 @@ public final class WasmCompiler {
       code.write(0x6A); // i32.add
       code.write(0x24);
       leb(code, 0); // global.set $hp
-      // if ($hp > memory.size * 65536) memory.grow(ceil((hp - capacity) / 65536))
+      // Fast check against cached byte limit global $hlim (global 1); slow path calls $growHeap.
       code.write(0x23);
       leb(code, 0); // global.get $hp
-      code.write(0x3F);
-      code.write(0x00); // memory.size (pages)
-      code.write(0x41);
-      sleb(code, 16); // i32.const 16
-      code.write(0x74); // i32.shl  -> capacity in bytes
-      code.write(0x4B); // i32.gt_u -> $hp > capacity ?
+      code.write(0x23);
+      leb(code, 1); // global.get $hlim
+      code.write(0x4B); // i32.gt_u
       code.write(0x04);
       code.write(0x40); // if (void)
-      // pages = (($hp - capacity) + 65535) >>> 16  -- enough pages to cover the deficit
-      code.write(0x23);
-      leb(code, 0); // global.get $hp
-      code.write(0x3F);
-      code.write(0x00); // memory.size (pages)
-      code.write(0x41);
-      sleb(code, 16);
-      code.write(0x74); // i32.shl -> capacity in bytes
-      code.write(0x6B); // i32.sub -> deficit
-      code.write(0x41);
-      sleb(code, 65535);
-      code.write(0x6A); // i32.add -> deficit + 65535
-      code.write(0x41);
-      sleb(code, 16);
-      code.write(0x76); // i32.shr_u 16 -> pages needed (ceil)
-      code.write(0x40);
-      code.write(0x00); // memory.grow pages
-      code.write(0x1A); // drop the previous-size result
+      code.write(0x10);
+      leb(code, funcs.get("$growHeap")[0]);
+      code.write(0x1A); // drop
       code.write(0x0B); // end
     }
 
@@ -742,6 +781,12 @@ public final class WasmCompiler {
         throw unsupported("partially-applied constructor " + name);
       }
       int tag = ctorTag.get(name);
+      if (args.isEmpty()) {
+        // Nullary constructor: interned immutable cell in static data (zero heap allocation).
+        code.write(0x42);
+        sleb(code, staticData.nullaryCtorAddr(tag));
+        return;
+      }
       int addr = freshLocal();
       code.write(0x23);
       leb(code, 0);
@@ -799,8 +844,32 @@ public final class WasmCompiler {
       leb(code, addr);
     }
 
-    /** Loads {@code target.field} via the {@code $recordGet} runtime (look up by field-name id). */
+    /** Returns sorted field names when {@code e} has a closed record type, else null. */
+    private List<String> closedRecordFields(Expr e) {
+      pl.matsuo.elm.types.Ty t = nodeTypes.get(e);
+      if (t != null) t = pl.matsuo.elm.types.Types.prune(t);
+      if (t instanceof pl.matsuo.elm.types.Ty.Record rec && rec.tail() == null) {
+        List<String> names = new ArrayList<>(rec.fields().keySet());
+        names.sort(String::compareTo);
+        return names;
+      }
+      return null;
+    }
+
+    /** Loads {@code target.field}: direct offset {@code i64.load} for closed records, else {@code $recordGet}. */
     private void emitRecordAccess(Expr.RecordAccess acc) {
+      List<String> closed = closedRecordFields(acc.target());
+      if (closed != null) {
+        int idx = closed.indexOf(acc.field());
+        if (idx >= 0) {
+          intExpr(acc.target());
+          code.write(0xA7); // i32.wrap_i64
+          code.write(0x29); // i64.load
+          leb(code, 3);
+          leb(code, (1 + closed.size() + idx) * 8);
+          return;
+        }
+      }
       intExpr(acc.target()); // i64 record pointer
       code.write(0x42); // i64.const fieldId
       sleb(code, fieldId(acc.field()));
@@ -808,8 +877,47 @@ public final class WasmCompiler {
       leb(code, funcs.get("$recordGet")[0]);
     }
 
-    /** {@code { base | f = v, … }}: chained {@code $recordSet} calls, each replacing one field. */
+    /** {@code { base | f = v, … }}: single-pass copy+patch for closed records, else {@code $recordSet}. */
     private void emitRecordUpdate(Expr.RecordUpdate up) {
+      List<String> closed = closedRecordFields(up);
+      if (closed != null) {
+        int n = closed.size();
+        int bytes = (1 + 2 * n) * 8;
+        int src = freshLocal();
+        int dst = freshLocal();
+        Integer baseLocal = locals.get(up.base());
+        if (baseLocal != null) {
+          code.write(0x20);
+          leb(code, baseLocal);
+        } else if (funcs.containsKey(up.base()) && funcs.get(up.base())[1] == 0) {
+          code.write(0x10);
+          leb(code, funcs.get(up.base())[0]);
+        } else {
+          throw unsupported("record update of non-local '" + up.base() + "'");
+        }
+        code.write(0x21);
+        leb(code, src);
+        code.write(0x23);
+        leb(code, 0);
+        code.write(0xAD);
+        code.write(0x21);
+        leb(code, dst);
+        bumpHeap(bytes);
+        // memory.copy(dst, src, bytes)
+        code.write(0x20); leb(code, dst); code.write(0xA7);
+        code.write(0x20); leb(code, src); code.write(0xA7);
+        code.write(0x41); sleb(code, bytes);
+        code.write(0xFC); leb(code, 10); code.write(0x00); code.write(0x00);
+        for (Expr.Record.Field f : up.fields()) {
+          int idx = closed.indexOf(f.name());
+          if (idx >= 0) {
+            store(dst, (1 + n + idx) * 8, () -> intExpr(f.value()));
+          }
+        }
+        code.write(0x20);
+        leb(code, dst);
+        return;
+      }
       Integer baseLocal = locals.get(up.base());
       if (baseLocal != null) {
         code.write(0x20);
@@ -829,37 +937,12 @@ public final class WasmCompiler {
       }
     }
 
-    // --- strings: a heap object {byteLength : i64, bytes…}; the value is the i64 pointer ----------
+    // --- strings: a heap/static object {byteLength : i64, bytes…}; value is the i64 pointer -----
 
-    /** Allocates a string literal (length word + the UTF-8 bytes); leaves its i64 pointer. */
+    /** Emits a pointer to an interned static string literal (zero runtime allocation). */
     private void emitStringLit(String s) {
-      byte[] bytes = s.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-      int addr = freshLocal();
-      code.write(0x23);
-      leb(code, 0);
-      code.write(0xAD);
-      code.write(0x21);
-      leb(code, addr); // addr = $hp (as i64)
-      bumpHeap(8 + bytes.length);
-      store(
-          addr,
-          0,
-          () -> {
-            code.write(0x42); // i64.const byteLength
-            sleb(code, bytes.length);
-          });
-      for (int k = 0; k < bytes.length; k++) {
-        code.write(0x20);
-        leb(code, addr);
-        code.write(0xA7); // i32.wrap_i64 -> address
-        code.write(0x41);
-        sleb(code, bytes[k] & 0xFF); // i32.const byte
-        code.write(0x3A); // i32.store8
-        leb(code, 0); // align
-        leb(code, 8 + k); // offset
-      }
-      code.write(0x20);
-      leb(code, addr); // leave the i64 pointer
+      code.write(0x42); // i64.const addr
+      sleb(code, staticData.stringAddr(s));
     }
 
     /** Whether the recorded type of {@code e} is {@code String}. */
@@ -959,8 +1042,9 @@ public final class WasmCompiler {
           && funcs.containsKey(resolvedName(v))
           && !locals.containsKey(resolvedName(v))
           && funcs.get(resolvedName(v))[1] == args.size()
-          && !arenaResettable(app)) {
-        // A direct, exactly-applied call that does NOT need arena reclamation: tail-call it.
+          && (resolvedName(v).equals(currentFuncName) || !arenaResettable(app))) {
+        // Direct saturated tail call: self-recursion always uses return_call (O(1) stack);
+        // non-self calls skip return_call only when they construct a fresh heap arg to reclaim.
         for (Expr arg : args) {
           intExpr(arg);
         }
@@ -1217,14 +1301,14 @@ public final class WasmCompiler {
         return false;
       }
       Expr head = app;
-      boolean anyHeapArg = false;
+      boolean anyConstructedHeapArg = false;
       while (head instanceof Expr.App a) {
-        if (isHeapType(nodeTypes.get(a.arg()))) {
-          anyHeapArg = true;
+        if (isHeapType(nodeTypes.get(a.arg())) && !(a.arg() instanceof Expr.Var)) {
+          anyConstructedHeapArg = true;
         }
         head = a.fn();
       }
-      return anyHeapArg;
+      return anyConstructedHeapArg;
     }
 
     /** A scalar (non-heap) result/value type: Int, Float or Bool. */
@@ -1317,17 +1401,24 @@ public final class WasmCompiler {
         code.write(0x0B);
         return;
       }
-      // modBy m x  ->  ((x % m) + m) % m   (matches Elm's floored modulo for m > 0)
+      // modBy m x  ->  ((x % m) + m) % m   (evaluate m once into a local)
       if (app.fn() instanceof Expr.App inner
           && inner.fn() instanceof Expr.Var v
           && v.name().equals("modBy")) {
         Expr m = inner.arg(), x = app.arg();
+        int ml = freshLocal();
+        intExpr(m);
+        code.write(0x21);
+        leb(code, ml);
         intExpr(x);
-        intExpr(m);
+        code.write(0x20);
+        leb(code, ml);
         code.write(0x81); // i64.rem_s
-        intExpr(m);
+        code.write(0x20);
+        leb(code, ml);
         code.write(0x7C); // i64.add
-        intExpr(m);
+        code.write(0x20);
+        leb(code, ml);
         code.write(0x81); // i64.rem_s
         return;
       }
@@ -1383,46 +1474,46 @@ public final class WasmCompiler {
         leb(code, funcs.get("$strDropLeft")[0]);
         return;
       }
-      // `String.reverse s` -> the $strReverse native (the arg is passed twice; the 2nd is ignored).
+      // `String.reverse s` -> the $strReverse native (2nd arg is ignored; pass 0 to avoid double eval).
       if (head instanceof Expr.Var sr
           && "String".equals(sr.module())
           && "reverse".equals(sr.name())
           && args.size() == 1) {
         intExpr(args.get(0));
-        intExpr(args.get(0));
+        code.write(0x42); sleb(code, 0);
         code.write(0x10);
         leb(code, funcs.get("$strReverse")[0]);
         return;
       }
-      // `String.fromChar c` -> the $strFromChar native (arg passed twice; 2nd ignored).
+      // `String.fromChar c` -> the $strFromChar native (2nd arg ignored).
       if (head instanceof Expr.Var sf
           && "String".equals(sf.module())
           && "fromChar".equals(sf.name())
           && args.size() == 1) {
         intExpr(args.get(0));
-        intExpr(args.get(0));
+        code.write(0x42); sleb(code, 0);
         code.write(0x10);
         leb(code, funcs.get("$strFromChar")[0]);
         return;
       }
-      // `String.toList s` -> the $strToList native (arg passed twice; 2nd ignored).
+      // `String.toList s` -> the $strToList native (2nd arg ignored).
       if (head instanceof Expr.Var st
           && "String".equals(st.module())
           && "toList".equals(st.name())
           && args.size() == 1) {
         intExpr(args.get(0));
-        intExpr(args.get(0));
+        code.write(0x42); sleb(code, 0);
         code.write(0x10);
         leb(code, funcs.get("$strToList")[0]);
         return;
       }
-      // `String.toUpper s` / `String.toLower s` -> the case-folding natives (arg passed twice).
+      // `String.toUpper s` / `String.toLower s` -> the case-folding natives (2nd arg ignored).
       if (head instanceof Expr.Var sc
           && "String".equals(sc.module())
           && ("toUpper".equals(sc.name()) || "toLower".equals(sc.name()))
           && args.size() == 1) {
         intExpr(args.get(0));
-        intExpr(args.get(0));
+        code.write(0x42); sleb(code, 0);
         code.write(0x10);
         leb(code, funcs.get(sc.name().equals("toUpper") ? "$strUpper" : "$strLower")[0]);
         return;
@@ -1553,13 +1644,21 @@ public final class WasmCompiler {
       switch (b.op()) {
         case "&&" -> {
           boolExpr(b.left());
+          code.write(0x04);
+          code.write(I32);
           boolExpr(b.right());
-          code.write(0x71); // i32.and
+          code.write(0x05);
+          i32const(0);
+          code.write(0x0B);
         }
         case "||" -> {
           boolExpr(b.left());
+          code.write(0x04);
+          code.write(I32);
+          i32const(1);
+          code.write(0x05);
           boolExpr(b.right());
-          code.write(0x72); // i32.or
+          code.write(0x0B);
         }
         case "<", ">", "<=", ">=", "==", "/=" -> {
           if ((b.op().equals("==") || b.op().equals("/=")) && (isString(b.left()) || isString(b.right()))) {
@@ -1652,6 +1751,7 @@ public final class WasmCompiler {
     for (Func f : funcList) {
       arityType.computeIfAbsent(f.params().size(), a -> { arities.add(a); return arities.size() - 1; });
     }
+    arityType.computeIfAbsent(0, a -> { arities.add(a); return arities.size() - 1; }); // $growHeap
     arityType.computeIfAbsent(2, a -> { arities.add(a); return arities.size() - 1; }); // 2-arg natives
     arityType.computeIfAbsent(3, a -> { arities.add(a); return arities.size() - 1; }); // $recordSet
 
@@ -1674,6 +1774,7 @@ public final class WasmCompiler {
     natives.add(new Native("$apply", 2, WasmNativeFns.applyEntry(dispatch)));
     natives.add(new Native("$recordGet", 2, WasmNativeFns.recordGetEntry()));
     natives.add(new Native("$recordSet", 3, WasmNativeFns.recordSetEntry()));
+    natives.add(new Native("$growHeap", 0, WasmNativeFns.growHeapEntry()));
     int userCount = funcList.size();
     int total = userCount + natives.size();
 
@@ -1685,6 +1786,20 @@ public final class WasmCompiler {
     for (int i = 0; i < natives.size(); i++) {
       table.put(natives.get(i).name(), new int[] {userCount + i, natives.get(i).arity()});
     }
+
+    // Compile all user function bodies up front so interned string literals & nullary constructors
+    // populate StaticData before we emit the Memory, Global ($hp/$hlim), and Data sections.
+    StaticData staticData = new StaticData();
+    List<byte[]> compiledUserBodies = new ArrayList<>(userCount);
+    for (Func f : funcList) {
+      compiledUserBodies.add(
+          new FunctionGen(
+                  f.name(), table, f.params(), ctorTag, ctorArity, arityType, nodeTypes, lifted,
+                  fieldIds, staticData)
+              .compile(f.body()));
+    }
+    int heapStart = StaticData.BASE + staticData.size();
+    int initPages = Math.max(1, (heapStart + 65535) >>> 16);
 
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     out.writeBytes(new byte[] {0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00}); // magic + version
@@ -1723,22 +1838,25 @@ public final class WasmCompiler {
     leb(tableSec, total); // min = number of functions
     section(out, 4, tableSec);
 
-    // Memory section (id 5): one memory, min 1 page (64 KiB), no max — the heap for cons-cells,
-    // tuples and tagged values. The allocator grows it on demand (see bumpHeap), so the only ceiling
-    // is the host's, not a fixed page count.
+    // Memory section (id 5): one memory, min initPages (64 KiB each), growable.
     ByteArrayOutputStream memory = new ByteArrayOutputStream();
     leb(memory, 1); // one memory
     memory.write(0x00); // limits: min only (growable, no maximum)
-    leb(memory, 1); // min 1 page
+    leb(memory, initPages);
     section(out, 5, memory);
 
-    // Global section (id 6): a mutable i32 bump pointer $hp, initialised past the Nil sentinel (0).
+    // Global section (id 6): global 0 = $hp (past static data), global 1 = $hlim (byte limit).
     ByteArrayOutputStream globals = new ByteArrayOutputStream();
-    leb(globals, 1); // one global
+    leb(globals, 2); // two globals: $hp, $hlim
     globals.write(I32);
     globals.write(0x01); // mutable
     globals.write(0x41); // i32.const
-    sleb(globals, 16); // start the heap at 16 (addresses are never 0, which means Nil)
+    sleb(globals, heapStart);
+    globals.write(0x0B); // end
+    globals.write(I32);
+    globals.write(0x01); // mutable
+    globals.write(0x41); // i32.const
+    sleb(globals, initPages * 65536);
     globals.write(0x0B); // end
     section(out, 6, globals);
 
@@ -1776,18 +1894,30 @@ public final class WasmCompiler {
     }
     section(out, 9, elem);
 
-    // Code section: user functions (compiled from Elm) then the native string runtime (raw bytes).
+    // Code section: user functions (compiled from Elm) then the native runtime (raw bytes).
     ByteArrayOutputStream code = new ByteArrayOutputStream();
     leb(code, total);
-    for (Func f : funcList) {
-      code.writeBytes(
-          new FunctionGen(table, f.params(), ctorTag, ctorArity, arityType, nodeTypes, lifted, fieldIds)
-              .compile(f.body()));
+    for (byte[] bodyBytes : compiledUserBodies) {
+      code.writeBytes(bodyBytes);
     }
     for (Native n : natives) {
       code.writeBytes(n.entry());
     }
     section(out, 10, code);
+
+    // Data section (id 11): interned string literals & nullary constructors at address 16.
+    if (staticData.size() > 0) {
+      byte[] dataBytes = staticData.toByteArray();
+      ByteArrayOutputStream data = new ByteArrayOutputStream();
+      leb(data, 1); // one active data segment
+      leb(data, 0); // flags: active, memory 0
+      data.write(0x41);
+      sleb(data, StaticData.BASE);
+      data.write(0x0B);
+      leb(data, dataBytes.length);
+      data.writeBytes(dataBytes);
+      section(out, 11, data);
+    }
 
     // Name section (custom, id 0): maps function indices back to their Elm names so disassemblers
     // and stack traces show `mySum` / `$apply` instead of `func[7]`. Index space is user funcs
