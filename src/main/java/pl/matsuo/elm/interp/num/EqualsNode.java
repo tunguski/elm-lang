@@ -1,10 +1,12 @@
 package pl.matsuo.elm.interp.num;
 
 import com.oracle.truffle.api.dsl.Fallback;
+import com.oracle.truffle.api.dsl.GenerateInline;
 import com.oracle.truffle.api.dsl.Specialization;
 import pl.matsuo.elm.interp.Operators;
 
 /** Specializing {@code ==}. {@code /=} is the negation of this, handled by the BinOp node. */
+@GenerateInline(false)
 public abstract class EqualsNode extends BinaryOp {
 
   @Specialization

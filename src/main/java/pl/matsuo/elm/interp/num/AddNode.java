@@ -1,10 +1,12 @@
 package pl.matsuo.elm.interp.num;
 
 import com.oracle.truffle.api.dsl.Fallback;
+import com.oracle.truffle.api.dsl.GenerateInline;
 import com.oracle.truffle.api.dsl.Specialization;
 import pl.matsuo.elm.interp.Operators;
 
 /** Specializing {@code +}: fast paths for two longs and two doubles. */
+@GenerateInline(false)
 public abstract class AddNode extends BinaryOp {
 
   @Specialization

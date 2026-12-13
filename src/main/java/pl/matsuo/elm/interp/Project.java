@@ -312,15 +312,14 @@ public final class Project {
   private void loadModule(Module m) {
     RuntimeEnv env = envs.get(m.name());
     Compiler compiler = new Compiler(env);
-    Scope root = Scope.root();
     for (Decl d : m.decls()) {
       if (d instanceof Decl.Value v) {
         Object value;
         if (v.params().isEmpty()) {
-          ElmNode node = compiler.compile(v.body());
-          value = new Thunk(() -> node.execute(root));
+          com.oracle.truffle.api.RootCallTarget target = compiler.compileRoot(v.body(), v.name());
+          value = new Thunk(() -> target.call((Object) Closure.EMPTY_CAPTURED));
         } else {
-          value = compiler.compileLambda(v.params(), v.body(), v.name()).execute(root);
+          value = compiler.compileTopLevelFunction(v.params(), v.body(), v.name());
         }
         if (tracked != null && tracked.contains(m.name()) && !v.params().isEmpty()) {
           coverable.add(v.name());
@@ -383,7 +382,9 @@ public final class Project {
     }
     Expr expr = Parser.parseExpression(expression);
     env.registerLetTypes(expr);
-    return new Compiler(env, java.util.Set.of()).compile(expr).execute(Scope.root());
+    return new Compiler(env, java.util.Set.of())
+        .compileRoot(expr, "<expr>")
+        .call((Object) Closure.EMPTY_CAPTURED);
   }
 
   /** The {@code main} of the {@code Main} module (or the first module that defines {@code main}). */

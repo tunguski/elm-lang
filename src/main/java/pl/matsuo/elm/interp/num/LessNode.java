@@ -1,6 +1,7 @@
 package pl.matsuo.elm.interp.num;
 
 import com.oracle.truffle.api.dsl.Fallback;
+import com.oracle.truffle.api.dsl.GenerateInline;
 import com.oracle.truffle.api.dsl.Specialization;
 import pl.matsuo.elm.interp.Operators;
 
@@ -9,6 +10,7 @@ import pl.matsuo.elm.interp.Operators;
  * falls back to structural comparison. {@code >}, {@code <=}, {@code >=} are derived by the BinOp
  * node via operand swapping/negation.
  */
+@GenerateInline(false)
 public abstract class LessNode extends BinaryOp {
 
   @Specialization

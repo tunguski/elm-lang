@@ -17,7 +17,6 @@ public final class Interpreter {
 
   private final RuntimeEnv env;
   private final Compiler compiler;
-  private final Scope rootScope = Scope.root();
   private final boolean coverage;
   private final java.util.Set<String> coverable = new java.util.LinkedHashSet<>();
   private final java.util.Set<String> covered = new java.util.LinkedHashSet<>();
@@ -127,7 +126,7 @@ public final class Interpreter {
     for (Decl d : module.decls()) {
       if (d instanceof Decl.Value v && !v.params().isEmpty()) {
         coverable.add(v.name());
-        Object closure = compiler.compileLambda(v.params(), v.body(), v.name()).execute(rootScope);
+        Object closure = compiler.compileTopLevelFunction(v.params(), v.body(), v.name());
         env.defineTopLevel(v.name(), recordingValue(v.name(), closure));
       }
     }
@@ -136,7 +135,7 @@ public final class Interpreter {
     for (Decl d : module.decls()) {
       if (d instanceof Decl.Value v && v.params().isEmpty()) {
         coverable.add(v.name());
-        ElmNode node = compiler.compile(v.body());
+        com.oracle.truffle.api.RootCallTarget target = compiler.compileRoot(v.body(), v.name());
         String name = v.name();
         env.defineTopLevel(
             name,
@@ -145,7 +144,7 @@ public final class Interpreter {
                   if (coverage) {
                     covered.add(name);
                   }
-                  return node.execute(rootScope);
+                  return target.call((Object) Closure.EMPTY_CAPTURED);
                 }));
       }
     }
@@ -227,6 +226,6 @@ public final class Interpreter {
   /** Compiles and evaluates an already-parsed expression against this module's environment. */
   public Object evalExpr(Expr expr) {
     env.registerLetTypes(expr); // a let-local `type` in the expression must be known at runtime
-    return compiler.compile(expr).execute(rootScope);
+    return compiler.compileRoot(expr, "<expr>").call((Object) Closure.EMPTY_CAPTURED);
   }
 }
