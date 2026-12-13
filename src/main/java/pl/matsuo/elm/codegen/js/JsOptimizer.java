@@ -15,6 +15,15 @@ import java.util.Set;
  */
 public final class JsOptimizer {
 
+  private static final java.util.regex.Pattern DECL_PAT =
+      java.util.regex.Pattern.compile("^var (_\\$[A-Za-z0-9_$]+) = ");
+  private static final java.util.regex.Pattern ID_PAT =
+      java.util.regex.Pattern.compile("_\\$[A-Za-z0-9_$]+");
+  private static final java.util.regex.Pattern OBJ_ENTRY_PAT =
+      java.util.regex.Pattern.compile("^\\s*'([\\w.]+)'\\s*:");
+  private static final java.util.regex.Pattern ASG_ENTRY_PAT =
+      java.util.regex.Pattern.compile("^\\s*\\$rt\\['([\\w.]+)'\\]\\s*=");
+
   private JsOptimizer() {}
 
   /**
@@ -24,12 +33,20 @@ public final class JsOptimizer {
    */
   public static String minify(String js) {
     StringBuilder sb = new StringBuilder(js.length());
-    for (String line : js.split("\n", -1)) {
-      String t = line.trim();
-      if (t.isEmpty() || t.startsWith("//")) {
-        continue;
+    int len = js.length();
+    int start = 0;
+    while (start <= len) {
+      int nl = js.indexOf('\n', start);
+      int end = nl < 0 ? len : nl;
+      int l = start;
+      while (l < end && js.charAt(l) <= ' ') l++;
+      int r = end;
+      while (r > l && js.charAt(r - 1) <= ' ') r--;
+      if (r > l && !(r - l >= 2 && js.charAt(l) == '/' && js.charAt(l + 1) == '/')) {
+        sb.append(js, l, r).append('\n');
       }
-      sb.append(t).append('\n');
+      if (nl < 0) break;
+      start = nl + 1;
     }
     return sb.toString();
   }
@@ -43,27 +60,32 @@ public final class JsOptimizer {
    */
   public static String treeShake(String bundle) {
     String[] lines = bundle.split("\n", -1);
-    java.util.regex.Pattern declPat = java.util.regex.Pattern.compile("^var (_\\$[A-Za-z0-9_$]+) = ");
-    java.util.regex.Pattern idPat = java.util.regex.Pattern.compile("_\\$[A-Za-z0-9_$]+");
     Map<String, Integer> declLine = new HashMap<>();
+    String[] lineDecl = new String[lines.length];
     for (int i = 0; i < lines.length; i++) {
-      var m = declPat.matcher(lines[i]);
-      if (m.find()) {
-        declLine.put(m.group(1), i);
+      if (lines[i].startsWith("var _$")) {
+        var m = DECL_PAT.matcher(lines[i]);
+        if (m.find()) {
+          String id = m.group(1);
+          declLine.put(id, i);
+          lineDecl[i] = id;
+        }
       }
     }
     // Seed reachable ids from every non-declaration line (the kernel and the mount/entry call).
     Set<String> reachable = new HashSet<>();
     java.util.Deque<String> work = new java.util.ArrayDeque<>();
     for (int i = 0; i < lines.length; i++) {
-      var d = declPat.matcher(lines[i]);
-      if (d.find() && declLine.get(d.group(1)) == i) {
+      if (lineDecl[i] != null && declLine.get(lineDecl[i]) == i) {
         continue; // a declaration line — its RHS is followed only once it's reachable
       }
-      var m = idPat.matcher(lines[i]);
-      while (m.find()) {
-        if (reachable.add(m.group())) {
-          work.add(m.group());
+      if (lines[i].indexOf("_$") >= 0) {
+        var m = ID_PAT.matcher(lines[i]);
+        while (m.find()) {
+          String id = m.group();
+          if (reachable.add(id)) {
+            work.add(id);
+          }
         }
       }
     }
@@ -73,19 +95,19 @@ public final class JsOptimizer {
       if (li == null) {
         continue;
       }
-      var m = idPat.matcher(lines[li]);
+      var m = ID_PAT.matcher(lines[li]);
       while (m.find()) {
-        if (reachable.add(m.group())) {
-          work.add(m.group());
+        String id = m.group();
+        if (reachable.add(id)) {
+          work.add(id);
         }
       }
     }
     StringBuilder sb = new StringBuilder(bundle.length());
     for (int i = 0; i < lines.length; i++) {
-      var m = declPat.matcher(lines[i]);
-      if (m.find() && declLine.get(m.group(1)) == i) {
-        if (reachable.contains(m.group(1))) {
-          sb.append(lines[i]).append("\n");
+      if (lineDecl[i] != null && declLine.get(lineDecl[i]) == i) {
+        if (reachable.contains(lineDecl[i])) {
+          sb.append(lines[i]).append('\n');
         }
       } else {
         sb.append(lines[i]).append(i == lines.length - 1 ? "" : "\n");
@@ -103,35 +125,70 @@ public final class JsOptimizer {
    * lines are dropped, and the double-quoted form never collides with a definition or a longer name.
    */
   public static String pruneKernel(String bundle) {
-    java.util.regex.Pattern obj = java.util.regex.Pattern.compile("^\\s*'([\\w.]+)'\\s*:");
-    java.util.regex.Pattern asg = java.util.regex.Pattern.compile("^\\s*\\$rt\\['([\\w.]+)'\\]\\s*=");
     String[] lines = bundle.split("\n", -1);
     // Pass 1: the definition line(s) of each kernel entry (a name may be defined in both kernel.js
     // and dom.js).
     String[] entryName = new String[lines.length];
     Map<String, Set<Integer>> defLines = new HashMap<>();
     for (int i = 0; i < lines.length; i++) {
-      var mo = obj.matcher(lines[i]);
-      var ma = asg.matcher(lines[i]);
-      String name = mo.find() ? mo.group(1) : (ma.find() ? ma.group(1) : null);
-      if (name != null && balancedLine(lines[i])) {
+      String line = lines[i];
+      String name = null;
+      if (line.indexOf('\'') >= 0) {
+        var mo = OBJ_ENTRY_PAT.matcher(line);
+        if (mo.find()) {
+          name = mo.group(1);
+        } else if (line.indexOf("$rt['") >= 0) {
+          var ma = ASG_ENTRY_PAT.matcher(line);
+          if (ma.find()) {
+            name = ma.group(1);
+          }
+        }
+      }
+      if (name != null && balancedLine(line)) {
         entryName[i] = name;
         defLines.computeIfAbsent(name, k -> new HashSet<>()).add(i);
       }
     }
-    // Pass 2: an entry is used if its quoted name ("name" from $g, or 'name' from a direct
-    // $rt['name'] read) appears on any line that isn't one of its own definition lines.
+    // Pass 2: single O(bundleLength) scan extracting every quoted string literal ("..." or '...')
+    // and marking any matching kernel entry defined on a different line as used.
     Set<String> used = new HashSet<>();
     for (int i = 0; i < lines.length; i++) {
       String line = lines[i];
-      for (Map.Entry<String, Set<Integer>> e : defLines.entrySet()) {
-        if (used.contains(e.getKey()) || e.getValue().contains(i)) {
+      int len = line.length();
+      for (int p = 0; p < len; p++) {
+        char q = line.charAt(p);
+        if (q != '"' && q != '\'') {
           continue;
         }
-        String n = e.getKey();
-        if (line.contains("\"" + n + "\"") || line.contains("'" + n + "'")) {
-          used.add(n);
+        int start = p + 1;
+        int end = start;
+        boolean valid = true;
+        while (end < len) {
+          char c = line.charAt(end);
+          if (c == q) {
+            break;
+          }
+          if (c == '\\') {
+            valid = false;
+            end += 2;
+            continue;
+          }
+          if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+              || c == '_' || c == '.')) {
+            valid = false;
+          }
+          end++;
         }
+        if (end < len && valid && end > start) {
+          String tok = line.substring(start, end);
+          if (!used.contains(tok)) {
+            Set<Integer> defs = defLines.get(tok);
+            if (defs != null && !defs.contains(i)) {
+              used.add(tok);
+            }
+          }
+        }
+        p = end;
       }
     }
     StringBuilder sb = new StringBuilder(bundle.length());

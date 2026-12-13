@@ -19,7 +19,7 @@
   function elemNs(tag, ns){ return (tag==='svg' || ns==='svg') ? 'svg' : undefined; }
   function kidNs(tag, ns){ return tag==='foreignObject' ? undefined : elemNs(tag, ns); }
   function makeEl(tag, ns){ return elemNs(tag,ns) ? document.createElementNS(SVG,tag) : document.createElement(tag); }
-  function node(tag){ return function(attrs){ return function(kids){ return $data('$Node',[tag,attrs,kids]); }; }; }
+  function node(tag){ return F2(function(attrs, kids){ return $data('$Node',[tag,attrs,kids]); }); }
   // Every Html element the interpreter (Prelude.HTML_TAGS) and type-checker (Signatures.HTML_ELEMENTS)
   // know, so anything that type-checks and runs interpreted also renders when compiled to JS. Entries
   // are 'elmName:htmlTag' where they differ (main_/var_/object_ avoid reserved words). Kept in
@@ -47,9 +47,9 @@
   $rt['Html.Attributes.height']=function(v){ return $data('$Att',['height',v]); };
   ['disabled','checked','selected','required','autofocus','hidden','multiple','spellcheck','readonly'].forEach(function(nm){
     $rt['Html.Attributes.'+nm]=function(v){ return $data('$Prop',[nm,v]); }; });
-  $rt['Html.Attributes.style']=function(k){ return function(v){ return $data('$Style',[k,v]); }; };
-  $rt['Html.Attributes.attribute']=function(k){ return function(v){ return $data('$Att',[k,v]); }; };
-  $rt['Html.Attributes.property']=function(k){ return function(v){ return $data('$Prop',[k,v]); }; };
+  $rt['Html.Attributes.style']=F2(function(k,v){ return $data('$Style',[k,v]); });
+  $rt['Html.Attributes.attribute']=F2(function(k,v){ return $data('$Att',[k,v]); });
+  $rt['Html.Attributes.property']=F2(function(k,v){ return $data('$Prop',[k,v]); });
   $rt['Html.Events.onClick']=function(m){ return $data('$On',['click',m]); };
   $rt['Html.Events.onInput']=function(f){ return $data('$On',['input',f]); };
   $rt['Html.Events.onCheck']=function(f){ return $data('$On',['check',f]); };
@@ -87,22 +87,51 @@
     if (ev==='input'||ev==='check') return $data('$On',[ev, function(x){ return f(h(x)); }, flag]);
     return $data('$On',[ev, f(h), flag]);
   }
+  function $mapAttrs(f, xs){
+    var changed = false, out = [];
+    for (var c = xs; c.$ === '::'; c = c.b){
+      var a = c.a, m = a.$ === '$On' ? $mapAttr(f, a) : a;
+      if (m !== a) changed = true;
+      out.push(m);
+    }
+    return changed ? $list(out) : xs;
+  }
+  function $mapKids(f, xs){
+    var changed = false, out = [];
+    for (var c = xs; c.$ === '::'; c = c.b){
+      var k = c.a, m = $mapHtml(f, k);
+      if (m !== k) changed = true;
+      out.push(m);
+    }
+    return changed ? $list(out) : xs;
+  }
   function $mapHtml(f, v){
-    if (v.$==='$Node') return $data('$Node',[v._[0], $list($listToArray(v._[1]).map(function(a){return $mapAttr(f,a);})), $list($listToArray(v._[2]).map(function(k){return $mapHtml(f,k);}))]);
+    if (v.$==='$Node'){
+      var na = $mapAttrs(f, v._[1]), nk = $mapKids(f, v._[2]);
+      return (na === v._[1] && nk === v._[2]) ? v : $data('$Node', [v._[0], na, nk]);
+    }
+    if (v.$==='$Keyed'){
+      var ka = $mapAttrs(f, v._[1]), changed = ka !== v._[1], out = [];
+      for (var c = v._[2]; c.$ === '::'; c = c.b){
+        var p = c.a, m = $mapHtml(f, p.vs[1]);
+        if (m !== p.vs[1]){ changed = true; out.push($tuple([p.vs[0], m])); } else { out.push(p); }
+      }
+      return changed ? $data('$Keyed', [v._[0], ka, $list(out)]) : v;
+    }
     return v; // $Text (and anything without events) is unchanged
   }
-  $rt['Html.map']=function(f){ return function(v){ return $mapHtml(f, v); }; };
+  $rt['Html.map']=F2(function(f, v){ return $mapHtml(f, v); });
   $rt['Svg.map']=$rt['Html.map'];
   // Keyed nodes: children are (key, Html) tuples; the runtime diffs them by key (see $patchKeyed).
-  $rt['Html.Keyed.node']=function(tag){ return function(attrs){ return function(kids){ return $data('$Keyed',[tag,attrs,kids]); }; }; };
+  $rt['Html.Keyed.node']=F3(function(tag, attrs, kids){ return $data('$Keyed',[tag,attrs,kids]); });
   $rt['Html.Keyed.ul']=$rt['Html.Keyed.node']('ul');
   $rt['Html.Keyed.ol']=$rt['Html.Keyed.node']('ol');
   $rt['Svg.Keyed.node']=$rt['Html.Keyed.node'];
   // Lazy nodes: $Lazy[fn, args]. The view fn is re-run only when an arg changes (=== identity).
-  $rt['Html.Lazy.lazy']=function(f){ return function(a){ return $data('$Lazy',[f,[a]]); }; };
-  $rt['Html.Lazy.lazy2']=function(f){ return function(a){ return function(b){ return $data('$Lazy',[f,[a,b]]); }; }; };
-  $rt['Html.Lazy.lazy3']=function(f){ return function(a){ return function(b){ return function(c){ return $data('$Lazy',[f,[a,b,c]]); }; }; }; };
-  $rt['Html.Lazy.lazy4']=function(f){ return function(a){ return function(b){ return function(c){ return function(d){ return $data('$Lazy',[f,[a,b,c,d]]); }; }; }; }; };
+  $rt['Html.Lazy.lazy']=F2(function(f, a){ return $data('$Lazy',[f,[a]]); });
+  $rt['Html.Lazy.lazy2']=F3(function(f, a, b){ return $data('$Lazy',[f,[a,b]]); });
+  $rt['Html.Lazy.lazy3']=F4(function(f, a, b, c){ return $data('$Lazy',[f,[a,b,c]]); });
+  $rt['Html.Lazy.lazy4']=F5(function(f, a, b, c, d){ return $data('$Lazy',[f,[a,b,c,d]]); });
   $rt['Html.Lazy.lazy5']=function(f){ return function(a){ return function(b){ return function(c){ return function(d){ return function(e){ return $data('$Lazy',[f,[a,b,c,d,e]]); }; }; }; }; }; };
   $rt['Html.Lazy.lazy6']=function(f){ return function(a){ return function(b){ return function(c){ return function(d){ return function(e){ return function(g){ return $data('$Lazy',[f,[a,b,c,d,e,g]]); }; }; }; }; }; }; };
   $rt['Html.Lazy.lazy7']=function(f){ return function(a){ return function(b){ return function(c){ return function(d){ return function(e){ return function(g){ return function(h){ return $data('$Lazy',[f,[a,b,c,d,e,g,h]]); }; }; }; }; }; }; }; };
@@ -604,14 +633,46 @@
     }
     gl.activeTexture(gl.TEXTURE0+unit); gl.bindTexture(gl.TEXTURE_2D,t.$tex); gl.uniform1i(loc,unit);
   }
-  function drawEntity(gl,c,e){ var prog=glProgram(gl,c,e._[0]._[0],e._[1]._[0]); gl.useProgram(prog); var mesh=e._[2], verts=[], indices=null;
+  var $glMeshCache = typeof WeakMap!=='undefined' ? new WeakMap() : null;
+  function glMeshBuffers(gl, mesh){
+    var byMesh = $glMeshCache ? $glMeshCache.get(gl) : null;
+    if ($glMeshCache && !byMesh){ byMesh = new WeakMap(); $glMeshCache.set(gl, byMesh); }
+    var cached = byMesh ? byMesh.get(mesh) : null;
+    if (cached) return cached;
+    var verts=[], indices=null;
     if(mesh.$==='$Mesh'){ $listToArray(mesh._[0]).forEach(function(tri){ verts.push(tri.vs[0],tri.vs[1],tri.vs[2]); }); }
     else if(mesh.$==='$MeshIdx'){ verts=$listToArray(mesh._[0]); indices=[]; $listToArray(mesh._[1]).forEach(function(t){ indices.push(t.vs[0],t.vs[1],t.vs[2]); }); }
-    if(verts.length===0) return;
-    Object.keys(verts[0]).forEach(function(name){ var loc=gl.getAttribLocation(prog,name); if(loc<0) return; var size=attrSize(verts[0][name]); var arr=new Float32Array(verts.length*size); for(var i=0;i<verts.length;i++){ var val=verts[i][name]; if(size===1) arr[i]=val; else for(var j=0;j<size;j++) arr[i*size+j]=val[j]; } var buf=gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER,buf); gl.bufferData(gl.ARRAY_BUFFER,arr,gl.STATIC_DRAW); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc,size,gl.FLOAT,false,0,0); });
-    var uni=e._[3], unit=0; Object.keys(uni).forEach(function(name){ var loc=gl.getUniformLocation(prog,name); if(loc==null) return; setUniform(gl,loc,uni[name],unit); if(uni[name]&&uni[name].$==='$Texture') unit++; });
-    if(indices){ var ib=gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint16Array(indices),gl.STATIC_DRAW); gl.drawElements(gl.TRIANGLES,indices.length,gl.UNSIGNED_SHORT,0); }
-    else { gl.drawArrays(gl.TRIANGLES,0,verts.length); }
+    var attribs={};
+    if(verts.length>0){
+      Object.keys(verts[0]).forEach(function(name){
+        var size=attrSize(verts[0][name]); var arr=new Float32Array(verts.length*size);
+        for(var i=0;i<verts.length;i++){ var val=verts[i][name]; if(size===1) arr[i]=val; else for(var j=0;j<size;j++) arr[i*size+j]=val[j]; }
+        var buf=gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER,buf); gl.bufferData(gl.ARRAY_BUFFER,arr,gl.STATIC_DRAW);
+        attribs[name]={buf:buf, size:size};
+      });
+    }
+    var ib=null, indexCount=0;
+    if(indices){ ib=gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint16Array(indices),gl.STATIC_DRAW); indexCount=indices.length; }
+    cached={attribs:attribs, vertCount:verts.length, ib:ib, indexCount:indexCount};
+    if (byMesh) byMesh.set(mesh, cached);
+    return cached;
+  }
+  function drawEntity(gl,c,e){ var prog=glProgram(gl,c,e._[0]._[0],e._[1]._[0]); gl.useProgram(prog);
+    var mb=glMeshBuffers(gl, e._[2]); if(mb.vertCount===0) return;
+    var aLocs=prog.$aLocs||(prog.$aLocs={}), uLocs=prog.$uLocs||(prog.$uLocs={});
+    for(var name in mb.attribs){
+      var loc = (name in aLocs) ? aLocs[name] : (aLocs[name]=gl.getAttribLocation(prog,name));
+      if(loc<0) continue;
+      var ab=mb.attribs[name]; gl.bindBuffer(gl.ARRAY_BUFFER,ab.buf); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc,ab.size,gl.FLOAT,false,0,0);
+    }
+    var uni=e._[3], unit=0;
+    for(var uname in uni){
+      var uloc = (uname in uLocs) ? uLocs[uname] : (uLocs[uname]=gl.getUniformLocation(prog,uname));
+      if(uloc==null) continue;
+      setUniform(gl,uloc,uni[uname],unit); if(uni[uname]&&uni[uname].$==='$Texture') unit++;
+    }
+    if(mb.ib){ gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,mb.ib); gl.drawElements(gl.TRIANGLES,mb.indexCount,gl.UNSIGNED_SHORT,0); }
+    else { gl.drawArrays(gl.TRIANGLES,0,mb.vertCount); }
   }
   function drawGL(c){ var gl=glContext(c); if(!gl) return; gl.viewport(0,0,c.width||400,c.height||400); var cc=c.$glClear; gl.clearColor(cc?cc[0]:0, cc?cc[1]:0, cc?cc[2]:0, cc?cc[3]:0); gl.enable(gl.DEPTH_TEST); gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT); $listToArray(c.$glEntities).forEach(function(e){ try{ drawEntity(gl,c,e); }catch(err){} }); }
 
@@ -676,19 +737,37 @@
   // (Re)apply a node's attribute list: refresh this render's event handlers (the stable per-event
   // dispatchers added by setAttr persist), and drop styles/attributes that were set last render but
   // are absent now, so an element can be reused across renders.
-  function applyProps(el, attrs){
+  function applyProps(el, attrsList){
     el.$handlers = {}; // reset; setAttr's $On repopulates, so dropped events become inert dispatchers
-    var seen={}, styled={};
-    attrs.forEach(function(a){
-      if (a.$==='$Att'||a.$==='$Prop') seen[a._[0]]=1;
-      else if (a.$==='$Style') styled[a._[0]]=1;
-      setAttr(el,a);
-    });
+    var prevAt = el.$av || null, prevSt = el.$sv || null;
+    var nextAt = null, nextSt = null;
+    for (var cur = attrsList; cur.$==='::'; cur = cur.b){
+      var a = cur.a, t = a.$;
+      if (t==='$Att'){
+        var nm = a._[0], sv = String(a._[1]);
+        if (!nextAt) nextAt = {};
+        nextAt[nm] = sv;
+        if (nm==='value'){ if(el.value!==sv) el.value=sv; }
+        else if (!prevAt || prevAt[nm]!==sv) setAttr(el, a);
+      } else if (t==='$Prop'){
+        var pnm = a._[0], pv = a._[1];
+        if (!nextAt) nextAt = {};
+        nextAt[pnm] = pv;
+        if (!prevAt || prevAt[pnm]!==pv) setAttr(el, a);
+      } else if (t==='$Style'){
+        var snm = a._[0], stv = a._[1];
+        if (!nextSt) nextSt = {};
+        nextSt[snm] = stv;
+        if (!prevSt || prevSt[snm]!==stv) el.style.setProperty(snm, stv);
+      } else {
+        setAttr(el, a);
+      }
+    }
     // Drop attributes/styles set last render but absent now (don't touch cssText: assigning it
     // even an empty string leaves a stray `style=""` attribute on every element).
-    (el.$at||[]).forEach(function(nm){ if(!seen[nm] && nm!=='value') el.removeAttribute(nm); });
-    (el.$st||[]).forEach(function(nm){ if(!styled[nm]) el.style.removeProperty(nm); });
-    el.$at=Object.keys(seen); el.$st=Object.keys(styled);
+    if (prevAt){ for (var k in prevAt){ if ((!nextAt || !(k in nextAt)) && k!=='value') el.removeAttribute(k); } }
+    if (prevSt){ for (var sk in prevSt){ if (!nextSt || !(sk in nextSt)) el.style.removeProperty(sk); } }
+    el.$av = nextAt; el.$sv = nextSt;
   }
   window.$toDom = function(v, ns){
     if (v.$==='$Text') return document.createTextNode(String(v._[0]));
@@ -696,10 +775,8 @@
     if (v.$==='$Keyed') return $keyedToDom(v, ns);
     var tag=v._[0];
     var el = makeEl(tag, ns), childNs = kidNs(tag, ns);
-    // Apply via applyProps (not a raw setAttr loop) so el.$at/$st are recorded at creation — else the
-    // first diff into a node lacking one of these attrs/styles can't remove it (it has no record of it).
-    applyProps(el, $listToArray(v._[1]));
-    $listToArray(v._[2]).forEach(function(k){ el.appendChild(window.$toDom(k, childNs)); });
+    applyProps(el, v._[1]);
+    for (var k = v._[2]; k.$==='::'; k = k.b){ el.appendChild(window.$toDom(k.a, childNs)); }
     $maybeAutofocus(el);
     return el;
   };
@@ -715,6 +792,7 @@
   // Diff old/new virtual nodes and patch the real DOM in place, preserving element identity
   // (and thus focus/selection on inputs) instead of rebuilding the subtree every render.
   function $patch(parent, dom, oldV, newV, ns){
+    if (oldV === newV && dom) return dom;
     if (oldV==null){ var n=window.$toDom(newV, ns); parent.appendChild(n); return n; }
     if (newV==null){ if(dom) parent.removeChild(dom); return null; }
     if (!$sameType(oldV,newV)){ var n=window.$toDom(newV, ns); parent.replaceChild(n,dom); return n; }
@@ -725,27 +803,33 @@
       p.$lazyArgs=newV._[1]; p.$lazyInner=inner; return p;
     }
     if (newV.$==='$Keyed'){ return $patchKeyed(dom, newV, ns); }
-    applyProps(dom, $listToArray(newV._[1]));
+    applyProps(dom, newV._[1]);
     var childNs = kidNs(newV._[0], ns);
-    var oldKids=$listToArray(oldV._[2]), newKids=$listToArray(newV._[2]);
-    for (var i=0;i<newKids.length;i++){ $patch(dom, dom.childNodes[i]||null, oldKids[i]||null, newKids[i], childNs); }
-    for (var j=oldKids.length-1;j>=newKids.length;j--){ if(dom.childNodes[j]) dom.removeChild(dom.childNodes[j]); }
+    var ok = oldV._[2], nk = newV._[2], i = 0;
+    while (nk.$==='::'){
+      var ov = ok.$==='::' ? ok.a : null;
+      $patch(dom, dom.childNodes[i]||null, ov, nk.a, childNs);
+      if (ok.$==='::') ok = ok.b;
+      nk = nk.b;
+      i++;
+    }
+    while (dom.childNodes.length > i){ dom.removeChild(dom.lastChild); }
     return dom;
   }
   // Builds a keyed element: children are (key, vnode) tuples; the key->dom map is stashed for diffing.
   function $keyedToDom(v, ns){
     var tag=v._[0];
     var el = makeEl(tag, ns), childNs = kidNs(tag, ns);
-    applyProps(el, $listToArray(v._[1])); // record el.$at/$st at creation (see $toDom)
+    applyProps(el, v._[1]); // record el.$av/$sv at creation (see $toDom)
     el.$keyed=[];
-    $listToArray(v._[2]).forEach(function(p){ var c=window.$toDom(p.vs[1], childNs); el.appendChild(c); el.$keyed.push([p.vs[0], p.vs[1], c]); });
+    for (var cur = v._[2]; cur.$==='::'; cur = cur.b){ var p=cur.a, c=window.$toDom(p.vs[1], childNs); el.appendChild(c); el.$keyed.push([p.vs[0], p.vs[1], c]); }
     $maybeAutofocus(el);
     return el;
   }
   // Patches a keyed element by matching children to the previous render by key, so reordered or
   // removed items keep their DOM node (and its focus/scroll/input state) instead of being rebuilt.
   function $patchKeyed(dom, newV, ns){
-    applyProps(dom, $listToArray(newV._[1]));
+    applyProps(dom, newV._[1]);
     var childNs = kidNs(newV._[0], ns);
     var oldMap={}; (dom.$keyed||[]).forEach(function(e){ oldMap[e[0]]=e; });
     var pairs=$listToArray(newV._[2]); var next=[];
@@ -808,7 +892,7 @@
       // Bound the time-travel log so a long-running app (e.g. a `Time.every` game ticking for
       // minutes) doesn't grow memory without limit and eventually freeze. Drop the oldest snapshot
       // and its message together, preserving history.length === messages.length + 1.
-      if (history.length > 1000){ history.shift(); messages.shift(); }
+      if (history.length > 1200){ history = history.slice(-1000); messages = messages.slice(-999); }
       render(); syncSubs();
       if (cmd) runCmd(cmd, window.$dispatch);
     };

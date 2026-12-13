@@ -66,8 +66,10 @@ class JsRuntimeCoverageTest {
         module M exposing (main, probe)
         import Browser
         import Html exposing (..)
-        import Html.Attributes exposing (class, id, href, value)
+        import Html.Attributes exposing (class, id, href, value, style)
         import Html.Events exposing (onClick)
+        import Html.Keyed
+        import Html.Lazy
         import Svg
         import Svg.Attributes as SA
         import Dict
@@ -84,15 +86,24 @@ class JsRuntimeCoverageTest {
                 , String.fromInt (List.foldl (+) 0 (List.reverse (List.sort [ 3, 1, 2 ])))
                 , String.fromInt (List.foldr (-) 0 (List.indexedMap (+) [ 1, 2 ]))
                 , String.join "-" (List.concatMap (\\n -> [ String.fromInt n ]) (List.take 2 (List.drop 1 (List.range 1 9))))
-                , String.fromInt (Dict.size (Dict.remove 1 (Dict.insert 3 "c" (Dict.fromList [ ( 1, "a" ), ( 2, "b" ) ]))))
+                , String.fromInt (List.length (List.sortBy negate [ 1, 3, 2 ]))
+                , String.fromInt (List.length (Tuple.first (List.partition (\\x -> x > 1) [ 1, 2, 3 ])))
+                , String.fromInt (List.length (Tuple.first (List.unzip [ ( 1, "a" ), ( 2, "b" ) ])))
+                , String.fromInt (List.length (List.intersperse 0 [ 1, 2, 3 ]))
+                , String.fromInt (List.length (List.filterMap (\\x -> if x > 1 then Just x else Nothing) [ 1, 2, 3 ]))
+                , String.fromInt (Dict.size (Dict.union (Dict.fromList [ ( 1, "a" ) ]) (Dict.remove 1 (Dict.insert 3 "c" (Dict.fromList [ ( 1, "a" ), ( 2, "b" ) ])))))
+                , String.fromInt (Dict.size (Dict.intersect (Dict.fromList [ ( 1, "a" ), ( 2, "b" ) ]) (Dict.fromList [ ( 2, "x" ) ])))
+                , String.fromInt (Dict.size (Dict.diff (Dict.fromList [ ( 1, "a" ), ( 2, "b" ) ]) (Dict.fromList [ ( 2, "x" ) ])))
                 , String.join "" (Dict.values (Dict.map (\\_ v -> v) (Dict.fromList [ ( 1, "a" ) ])))
-                , String.fromInt (Set.size (Set.union (Set.fromList [ 1, 2 ]) (Set.diff (Set.fromList [ 2, 3, 4 ]) (Set.fromList [ 4 ]))))
+                , String.fromInt (Set.size (Set.intersect (Set.fromList [ 1, 2, 3 ]) (Set.union (Set.fromList [ 1, 2 ]) (Set.diff (Set.fromList [ 2, 3, 4 ]) (Set.fromList [ 4 ])))))
                 , String.fromInt (Maybe.withDefault 0 (Array.get 1 (Array.push 9 (Array.fromList [ 1, 2, 3 ]))))
                 , E.encode 0 (E.object [ ( "x", E.int 1 ), ( "y", E.list E.int [ 1, 2 ] ), ( "b", E.bool True ) ])
                 , Result.withDefault "?" (D.decodeString (D.field "a" D.string) "{\\"a\\":\\"ok\\"}")
                 , String.toUpper (String.reverse (String.append (String.left 2 "abcd") (String.right 1 "xyz")))
                 , String.fromInt (String.length (String.trim (String.replace "x" "y" "  xx  ")))
+                , Maybe.withDefault "" (Maybe.map Tuple.second (String.uncons "abc"))
                 , String.fromInt (Maybe.withDefault 0 (List.maximum [ 9, 8 ]))
+                , String.fromInt (Maybe.withDefault 0 (List.minimum [ 9, 8 ]))
                 , String.fromInt (Result.withDefault 0 (String.toInt "42"))
                 , String.fromInt (Bitwise.or (Bitwise.and 6 3) (Bitwise.shiftLeftBy 1 1))
                 , String.fromChar (Char.toUpper (Char.fromCode 98))
@@ -100,9 +111,13 @@ class JsRuntimeCoverageTest {
                 , String.fromInt (abs (negate (clamp 0 10 20)) + modBy 3 7 + (2 ^ 3))
                 ]
         type Msg = Bump
+        lazyText n = span [] [ text (String.fromInt n) ]
         view n =
-            div [ class "c", id "i" ]
+            div [ class "c", id "i", style "color" "red" ]
                 [ button [ onClick Bump ] [ text (String.fromInt n) ]
+                , Html.map (\\_ -> Bump) (button [ onClick () ] [ text "m" ])
+                , Html.Lazy.lazy lazyText n
+                , Html.Keyed.ul [] (List.map (\\i -> ( String.fromInt i, li [] [ text (String.fromInt i) ] )) (List.range 0 n))
                 , a [ href "/x" ] [ text "link" ]
                 , Svg.svg [ SA.width "40" ] [ Svg.circle [ SA.cx "5", SA.r "3" ] [], Svg.rect [ SA.x "1" ] [] ]
                 , ul [] (List.map (\\i -> li [ value (String.fromInt i) ] [ text (String.fromInt i) ]) (List.range 0 n))

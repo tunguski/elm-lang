@@ -687,6 +687,8 @@ public final class JsCompiler {
     }
   }
 
+  private final Map<String, Set<String>> eagerDepsCache = new HashMap<>();
+
   /** Whether {@code from} reaches {@code target} following EAGER dependency edges only — i.e. {@code
    * target} is read while {@code from}'s initialiser runs. Used to decide whether a deferred
    * dependency must wait until after this value (it lists this value) or may precede it. */
@@ -695,13 +697,18 @@ public final class JsCompiler {
     if (!seen.add(from)) {
       return false;
     }
-    Decl.Value v = byName.get(from);
-    if (v == null || !v.params().isEmpty()) {
-      return false;
+    Set<String> eager = eagerDepsCache.get(from);
+    if (eager == null) {
+      Decl.Value v = byName.get(from);
+      if (v == null || !v.params().isEmpty()) {
+        eager = Set.of();
+      } else {
+        eager = new java.util.LinkedHashSet<>();
+        java.util.Set<String> deferred = new java.util.LinkedHashSet<>();
+        collectDeps(v.body(), byName, eager, deferred, false, new java.util.HashSet<>());
+      }
+      eagerDepsCache.put(from, eager);
     }
-    java.util.Set<String> eager = new java.util.LinkedHashSet<>();
-    java.util.Set<String> deferred = new java.util.LinkedHashSet<>();
-    collectDeps(v.body(), byName, eager, deferred, false, new java.util.HashSet<>());
     if (eager.contains(target)) {
       return true;
     }
@@ -823,14 +830,7 @@ public final class JsCompiler {
           throw new IllegalStateException(
               "Derive '" + d.protocolName() + "' must be elaborated before JS compilation");
       case Expr.App app -> compileApp(app);
-      case Expr.BinOp b ->
-          pl.matsuo.elm.interp.Operators.isBuiltin(b.op())
-              ? Js.binOp(b.op(), compile(b.left()), compile(b.right()))
-              // A user/package-defined operator: `a op b` is the function `(op)` applied to a and b
-              // (via A2 so a saturated call to an F2 operator function skips the intermediate closure).
-              : Js.applyN(
-                  compile(new Expr.Var(null, b.op(), b.pos())),
-                  List.of(compile(b.left()), compile(b.right())));
+      case Expr.BinOp b -> compileBinOp(b);
       case Expr.Negate n -> Js.negate(compile(n.operand()));
       case Expr.If iff -> Js.ternary(compile(iff.cond()), compile(iff.thenBranch()), compile(iff.elseBranch()));
       case Expr.Lambda l -> compileLambda(l.params(), l.body());
@@ -847,6 +847,39 @@ public final class JsCompiler {
    * would otherwise allocate. Anything else (partial application, or a function/builtin head) falls
    * back to one-argument-at-a-time currying.
    */
+  private static boolean isPrimitiveScalar(Expr e) {
+    return e instanceof Expr.IntLit
+        || e instanceof Expr.FloatLit
+        || e instanceof Expr.StrLit
+        || (e instanceof Expr.Ctor c
+            && c.module() == null
+            && (c.name().equals("True") || c.name().equals("False")));
+  }
+
+  private static boolean isComparableScalar(Expr e) {
+    return e instanceof Expr.IntLit || e instanceof Expr.FloatLit || e instanceof Expr.StrLit;
+  }
+
+  private String compileBinOp(Expr.BinOp b) {
+    String op = b.op();
+    if (!pl.matsuo.elm.interp.Operators.isBuiltin(op)) {
+      return Js.applyN(
+          compile(new Expr.Var(null, op, b.pos())),
+          List.of(compile(b.left()), compile(b.right())));
+    }
+    // Specialize equality/ordering when either operand is a known JS primitive scalar literal:
+    // Elm is statically typed so the other operand has the same primitive type -> native === / <.
+    if ((op.equals("==") || op.equals("/="))
+        && (isPrimitiveScalar(b.left()) || isPrimitiveScalar(b.right()))) {
+      return Js.paren(compile(b.left()) + (op.equals("==") ? " === " : " !== ") + compile(b.right()));
+    }
+    if ((op.equals("<") || op.equals(">") || op.equals("<=") || op.equals(">="))
+        && (isComparableScalar(b.left()) || isComparableScalar(b.right()))) {
+      return Js.paren(compile(b.left()) + " " + op + " " + compile(b.right()));
+    }
+    return Js.binOp(op, compile(b.left()), compile(b.right()));
+  }
+
   private String compileApp(Expr.App app) {
     List<Expr> args = new ArrayList<>();
     Expr cur = app;
@@ -1031,15 +1064,19 @@ public final class JsCompiler {
       for (int i = 0; i < fields.size(); i++) {
         entries.add(Js.entry(fields.get(i), params.get(i)));
       }
-      return Js.curried(params, Js.object(entries));
+      return params.size() >= 2 && params.size() <= Js.MAX_UNCURRIED
+          ? Js.funcN(params, Js.block(Js.ret(Js.object(entries))))
+          : Js.curried(params, Js.object(entries));
     }
     int arity = r.unionArity() >= 0 ? r.unionArity() : ctorArity.getOrDefault(name, 0);
     if (arity == 0) {
       return Js.data(name, List.of());
     }
-    // A union constructor: a curried function of its arguments that tags them.
+    // A union constructor: an F2..F6 arity-tagged function so An calls skip intermediate closures.
     List<String> params = argNames(arity);
-    return Js.curried(params, Js.data(name, params));
+    return arity >= 2 && arity <= Js.MAX_UNCURRIED
+        ? Js.funcN(params, Js.block(Js.ret(Js.data(name, params))))
+        : Js.curried(params, Js.data(name, params));
   }
 
   /** The positional argument names {@code [a0, a1, …, a(n-1)]} for a curried constructor. */
@@ -1094,9 +1131,13 @@ public final class JsCompiler {
     Set<String> names = new HashSet<>();
     String[] arg = paramVars(params, binds, names);
     localFrames.push(names);
-    String b = compile(body);
+    JsBlock fnBody = new JsBlock();
+    if (!binds.isEmpty()) {
+      fnBody.add(String.join("", binds));
+    }
+    emitReturn(body, fnBody);
     localFrames.pop();
-    String block = Js.block(String.join("", binds) + Js.ret(b));
+    String block = Js.block(fnBody.toString());
     // Arity 2..6: emit an arity-tagged uncurried function (Fn) so a saturated An call site can skip
     // the per-argument closures. Still curried-callable, so partial application / higher-order use is
     // unchanged. Arity 1 needs no closures; 7+ stays a plain curried chain.
@@ -1104,6 +1145,88 @@ public final class JsCompiler {
       return Js.funcN(List.of(arg), block);
     }
     return Js.curried(List.of(arg), block);
+  }
+
+  /** Emits {@code e} directly in return statement position, avoiding IIFE wrappers for top-level
+   *  {@code let}/{@code case}/{@code if} when no local variable name would shadow an outer JS {@code var}. */
+  private void emitReturn(Expr e, JsBlock out) {
+    switch (e) {
+      case Expr.Let let -> {
+        Set<String> names = new HashSet<>();
+        for (Decl d : let.defs()) {
+          if (d instanceof Decl.Value v) {
+            names.add(v.name());
+          } else if (d instanceof Decl.Destructure de) {
+            collectNames(de.pattern(), names);
+          }
+        }
+        if (shadowsLocal(names)) {
+          out.ret(compileLet(let));
+          return;
+        }
+        localFrames.push(names);
+        for (Decl d : let.defs()) {
+          if (d instanceof Decl.Value v && !v.params().isEmpty()) {
+            out.varDecl(Js.local(v.name()), compileNamedFunction(v.name(), v.params(), v.body()));
+          }
+        }
+        for (Decl d : let.defs()) {
+          if (d instanceof Decl.Value v && v.params().isEmpty()) {
+            out.varDecl(Js.local(v.name()), compile(v.body()));
+          } else if (d instanceof Decl.Destructure de) {
+            String tmp = Js.tmp("$d", counter++);
+            out.varDecl(tmp, compile(de.body()));
+            List<String> binds = new ArrayList<>();
+            patBinds(de.pattern(), tmp, binds, new HashSet<>());
+            out.add(String.join("", binds));
+          }
+        }
+        emitReturn(let.body(), out);
+        localFrames.pop();
+      }
+      case Expr.Case c -> {
+        Set<String> allPatNames = new HashSet<>();
+        for (Expr.Case.Branch br : c.branches()) {
+          collectNames(br.pattern(), allPatNames);
+        }
+        if (shadowsLocal(allPatNames)) {
+          out.ret(compileCase(c));
+          return;
+        }
+        String sv = Js.tmp("$s", counter++);
+        out.varDecl(sv, compile(c.scrutinee()));
+        if (emitSwitchBody(c, sv, out)) {
+          return;
+        }
+        for (Expr.Case.Branch br : c.branches()) {
+          List<String> conds = new ArrayList<>();
+          List<String> binds = new ArrayList<>();
+          Set<String> names = new HashSet<>();
+          matchJs(br.pattern(), sv, conds, binds, names);
+          localFrames.push(names);
+          JsBlock brBody = new JsBlock();
+          if (!binds.isEmpty()) brBody.add(String.join("", binds));
+          emitReturn(br.body(), brBody);
+          localFrames.pop();
+          if (conds.isEmpty()) {
+            out.add(brBody.toString());
+            return;
+          }
+          out.add(Js.ifStmt(Js.and(conds), brBody.toString()));
+        }
+        out.throwError("non-exhaustive pattern");
+      }
+      default -> out.ret(compile(e));
+    }
+  }
+
+  private boolean shadowsLocal(Set<String> names) {
+    for (String n : names) {
+      if (isLocal(n)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -1142,6 +1265,9 @@ public final class JsCompiler {
     }
     // Pattern binds re-run at the loop top so they reflect the reassigned parameters each iteration.
     String inner = Js.block(copies + Js.labeledWhileTrue("$tco", String.join("", binds) + loop));
+    if (outer.length >= 2 && outer.length <= Js.MAX_UNCURRIED) {
+      return Js.funcN(List.of(outer), inner);
+    }
     return Js.curried(List.of(outer), inner);
   }
 
@@ -1339,15 +1465,17 @@ public final class JsCompiler {
   }
 
   private String compileCase(Expr.Case c) {
-    // When every branch dispatches on a literal (the scrutinee itself, or element 0 of a tuple
-    // scrutinee), emit a JS `switch` — O(1) — instead of the sequential if-chain below. This turns a
-    // big name-dispatch like the interpreter's `case (name, args) of` from O(branches) into O(1).
+    // When every branch dispatches on a literal or custom-type tag, emit a JS `switch` — O(1) —
+    // instead of a sequential if-chain.
     String switched = trySwitchCase(c);
     if (switched != null) {
       return switched;
     }
     String sv = Js.tmp("$s", counter++);
     JsBlock body = new JsBlock();
+    if (emitCtorSwitchBody(c, sv, body)) {
+      return Js.iife(sv, body.toString(), compile(c.scrutinee()));
+    }
     for (Expr.Case.Branch br : c.branches()) {
       List<String> conds = new ArrayList<>();
       List<String> binds = new ArrayList<>();
@@ -1360,6 +1488,76 @@ public final class JsCompiler {
     }
     body.throwError("non-exhaustive pattern");
     return Js.iife(sv, body.toString(), compile(c.scrutinee()));
+  }
+
+  /** Emits either a literal switch or custom-type tag switch into {@code out} for scrutinee {@code sv}. */
+  private boolean emitSwitchBody(Expr.Case c, String sv, JsBlock out) {
+    return emitCtorSwitchBody(c, sv, out);
+  }
+
+  /** Emits {@code switch (sv.$)} for custom-type constructor dispatches (>= 4 branches), returning
+   *  true if emitted, else false. */
+  private boolean emitCtorSwitchBody(Expr.Case c, String sv, JsBlock body) {
+    List<Expr.Case.Branch> brs = c.branches();
+    if (brs.size() < 4) {
+      return false;
+    }
+    Expr.Case.Branch def = null;
+    Pattern lastPat = brs.get(brs.size() - 1).pattern();
+    if (lastPat instanceof Pattern.Wildcard || lastPat instanceof Pattern.Var) {
+      def = brs.get(brs.size() - 1);
+    }
+    int dispatchCount = def == null ? brs.size() : brs.size() - 1;
+    if (dispatchCount < 3) {
+      return false;
+    }
+    for (int i = 0; i < dispatchCount; i++) {
+      Pattern p = brs.get(i).pattern();
+      if (!(p instanceof Pattern.Ctor ct)
+          || ct.name().equals("True")
+          || ct.name().equals("False")) {
+        return false;
+      }
+    }
+    java.util.LinkedHashMap<String, List<Expr.Case.Branch>> groups = new java.util.LinkedHashMap<>();
+    for (int i = 0; i < dispatchCount; i++) {
+      Expr.Case.Branch b = brs.get(i);
+      String tag = ((Pattern.Ctor) b.pattern()).name();
+      groups.computeIfAbsent(tag, k -> new ArrayList<>()).add(b);
+    }
+    List<String> cases = new ArrayList<>(groups.size());
+    for (var entry : groups.entrySet()) {
+      JsBlock caseBody = new JsBlock();
+      for (Expr.Case.Branch b : entry.getValue()) {
+        Pattern.Ctor ct = (Pattern.Ctor) b.pattern();
+        List<String> conds = new ArrayList<>();
+        List<String> binds = new ArrayList<>();
+        Set<String> names = new HashSet<>();
+        for (int j = 0; j < ct.args().size(); j++) {
+          matchJs(ct.args().get(j), Js.index(Js.dot(sv, "_"), j), conds, binds, names);
+        }
+        localFrames.push(names);
+        String e = compile(b.body());
+        localFrames.pop();
+        String stmt = String.join("", binds) + Js.ret(e);
+        caseBody.add(conds.isEmpty() ? stmt : Js.ifStmt(Js.and(conds), stmt));
+      }
+      cases.add(Js.caseLabel(Js.str(entry.getKey()), caseBody.toString()));
+    }
+    body.add(Js.switchStmt(Js.dot(sv, "$"), String.join("", cases)));
+    if (def != null) {
+      Set<String> names = new HashSet<>();
+      if (def.pattern() instanceof Pattern.Var v) {
+        body.varDecl(Js.local(v.name()), sv);
+        names.add(v.name());
+      }
+      localFrames.push(names);
+      body.ret(compile(def.body()));
+      localFrames.pop();
+    } else {
+      body.throwError("non-exhaustive pattern");
+    }
+    return true;
   }
 
   /**

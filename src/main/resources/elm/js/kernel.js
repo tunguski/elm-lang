@@ -2,6 +2,8 @@
 // ---- value constructors ----
 var $unit = {$:'()'};
 var $nil = {$:'[]'};
+var $Nothing = {$:'Nothing', _:[]};
+var $LT = {$:'LT', _:[]}, $EQ = {$:'EQ', _:[]}, $GT = {$:'GT', _:[]};
 function $cons(h, t){ return {$:'::', a:h, b:t}; }
 function $list(arr){ var r=$nil; for (var i=arr.length-1;i>=0;i--) r=$cons(arr[i], r); return r; }
 function $tuple(vs){ return {$:'#', vs:vs}; }
@@ -28,7 +30,8 @@ function $listToArray(v){ if(v==null){throw new Error('$listToArray: got '+v+' â
 
 // ---- equality & comparison ----
 function $eq(x, y){
-  if (typeof x === 'number' || typeof x === 'boolean' || typeof x === 'string') return x === y;
+  if (x === y) return true;
+  if (typeof x === 'number' || typeof x === 'boolean' || typeof x === 'string') return false;
   if (x.$ === 'Char') return y.$==='Char' && x.c === y.c;
   if (x.$ === 'Dict' || x.$ === 'Set' || x.$ === 'Array'){
     if (x.$ !== y.$ || x.a.length !== y.a.length) return false;
@@ -40,7 +43,7 @@ function $eq(x, y){
   }
   if (x.$ === '#'){ for (var i=0;i<x.vs.length;i++) if(!$eq(x.vs[i],y.vs[i])) return false; return true; }
   if (x.$ === '::' || x.$ === '[]'){
-    while (x.$==='::' && y.$==='::'){ if(!$eq(x.a,y.a)) return false; x=x.b; y=y.b; }
+    while (x.$==='::' && y.$==='::'){ if(x===y) return true; if(!$eq(x.a,y.a)) return false; x=x.b; y=y.b; }
     return x.$ === y.$;
   }
   if (x._ !== undefined){
@@ -49,11 +52,11 @@ function $eq(x, y){
     return true;
   }
   // record
-  var ks = Object.keys(x);
-  for (var k=0;k<ks.length;k++) if(!$eq(x[ks[k]], y[ks[k]])) return false;
+  for (var k in x) if(!$eq(x[k], y[k])) return false;
   return true;
 }
 function $cmp(x, y){
+  if (x === y) return 0;
   if (typeof x === 'number') return x<y?-1:(x>y?1:0);
   if (typeof x === 'string') return x<y?-1:(x>y?1:0);
   if (x.$ === 'Char') return x.c<y.c?-1:(x.c>y.c?1:0);
@@ -66,10 +69,16 @@ function $cmp(x, y){
 }
 function $append(x, y){
   if (typeof x === 'string') return x + y;
-  return $list($listToArray(x).concat($listToArray(y)));
+  if (x.$ === '[]') return y;
+  if (y.$ === '[]') return x;
+  var tmp = [];
+  while (x.$ === '::'){ tmp.push(x.a); x = x.b; }
+  var r = y;
+  for (var i = tmp.length - 1; i >= 0; i--) r = $cons(tmp[i], r);
+  return r;
 }
 function $compose(f, g){ return function(x){ return f(g(x)); }; }
-function $ord(c){ return $data(c<0?'LT':(c===0?'EQ':'GT'), []); }
+function $ord(c){ return c<0?$LT:(c===0?$EQ:$GT); }
 function $ordToInt(o){ return o.$==='LT'?-1:(o.$==='GT'?1:0); }
 
 // ---- show (matches Show.plain in the interpreter) ----
@@ -107,74 +116,79 @@ function $setInsert(s, x){ var a=s.a.slice(), i=$setFind(a,x); if(i<0)a.splice(-
 // Dict.fromList is last-wins (foldl insert), so we drop an entry when a later one shares its key.
 function $dictFromArray(pairs){ pairs.sort(function(p,q){ return $cmp(p[0],q[0]); }); var a=[]; for(var i=0;i<pairs.length;i++){ if(i+1<pairs.length && $cmp(pairs[i][0],pairs[i+1][0])===0) continue; a.push(pairs[i]); } return {$:'Dict',a:a}; }
 function $setFromArray(items){ items.sort($cmp); var a=[]; for(var i=0;i<items.length;i++){ if(i>0 && $cmp(items[i-1],items[i])===0) continue; a.push(items[i]); } return {$:'Set',a:a}; }
+function $dictUnion(a, b){ var L=a.a,R=b.a,o=[],i=0,j=0; while(i<L.length&&j<R.length){ var c=$cmp(L[i][0],R[j][0]); if(c<0)o.push(L[i++]); else if(c>0)o.push(R[j++]); else {o.push(L[i++]);j++;} } while(i<L.length)o.push(L[i++]); while(j<R.length)o.push(R[j++]); return {$:'Dict',a:o}; }
+function $dictIntersect(a, b){ var L=a.a,R=b.a,o=[],i=0,j=0; while(i<L.length&&j<R.length){ var c=$cmp(L[i][0],R[j][0]); if(c<0)i++; else if(c>0)j++; else {o.push(L[i++]);j++;} } return {$:'Dict',a:o}; }
+function $dictDiff(a, b){ var L=a.a,R=b.a,o=[],i=0,j=0; while(i<L.length&&j<R.length){ var c=$cmp(L[i][0],R[j][0]); if(c<0)o.push(L[i++]); else if(c>0)j++; else {i++;j++;} } while(i<L.length)o.push(L[i++]); return {$:'Dict',a:o}; }
+function $setUnion(a, b){ var L=a.a,R=b.a,o=[],i=0,j=0; while(i<L.length&&j<R.length){ var c=$cmp(L[i],R[j]); if(c<0)o.push(L[i++]); else if(c>0)o.push(R[j++]); else {o.push(L[i++]);j++;} } while(i<L.length)o.push(L[i++]); while(j<R.length)o.push(R[j++]); return {$:'Set',a:o}; }
+function $setIntersect(a, b){ var L=a.a,R=b.a,o=[],i=0,j=0; while(i<L.length&&j<R.length){ var c=$cmp(L[i],R[j]); if(c<0)i++; else if(c>0)j++; else {o.push(L[i++]);j++;} } return {$:'Set',a:o}; }
+function $setDiff(a, b){ var L=a.a,R=b.a,o=[],i=0,j=0; while(i<L.length&&j<R.length){ var c=$cmp(L[i],R[j]); if(c<0)o.push(L[i++]); else if(c>0)j++; else {i++;j++;} } while(i<L.length)o.push(L[i++]); return {$:'Set',a:o}; }
+function $rx(re, g){ var k=g?'$rg':'$r'; var r=re[k]||(re[k]=new RegExp(re._[0], g?'g':'')); if(g) r.lastIndex=0; return r; }
 
-// ---- prelude (canonical Module.name -> curried function) ----
-function $maybe(v){ return v===undefined?$data('Nothing',[]):$data('Just',[v]); }
+// ---- prelude (canonical Module.name -> F2..F6 / curried function) ----
+function $maybe(v){ return v===undefined?$Nothing:$data('Just',[v]); }
 // A Regex.Match record from a RegExp exec result (find) or replace-callback arguments.
 function $regexMatch(m, number){ var subs=[]; for(var i=1;i<m.length;i++) subs.push($maybe(m[i])); return {match:m[0], index:m.index, number:number, submatches:$list(subs)}; }
 function $regexMatchOf(matchStr, index, number, groups){ return {match:matchStr, index:index, number:number, submatches:$list(groups.map($maybe))}; }
 var $rt = {
   'Dict.empty': {$:'Dict',a:[]},
-  'Dict.singleton': function(k){ return function(v){ return {$:'Dict',a:[[k,v]]}; }; },
-  'Dict.insert': function(k){ return function(v){ return function(d){ return $dictInsert(d,k,v); }; }; },
-  'Dict.get': function(k){ return function(d){ var i=$dictFind(d.a,k); return i>=0?$data('Just',[d.a[i][1]]):$data('Nothing',[]); }; },
-  'Dict.remove': function(k){ return function(d){ var i=$dictFind(d.a,k); if(i<0)return d; var a=d.a.slice(); a.splice(i,1); return {$:'Dict',a:a}; }; },
-  'Dict.member': function(k){ return function(d){ return $dictFind(d.a,k)>=0; }; },
+  'Dict.singleton': F2(function(k,v){ return {$:'Dict',a:[[k,v]]}; }),
+  'Dict.insert': F3(function(k,v,d){ return $dictInsert(d,k,v); }),
+  'Dict.get': F2(function(k,d){ var i=$dictFind(d.a,k); return i>=0?$data('Just',[d.a[i][1]]):$Nothing; }),
+  'Dict.remove': F2(function(k,d){ var i=$dictFind(d.a,k); if(i<0)return d; var a=d.a.slice(); a.splice(i,1); return {$:'Dict',a:a}; }),
+  'Dict.member': F2(function(k,d){ return $dictFind(d.a,k)>=0; }),
   'Dict.size': function(d){ return d.a.length; },
   'Dict.isEmpty': function(d){ return d.a.length===0; },
   'Dict.keys': function(d){ return $list(d.a.map(function(e){return e[0];})); },
   'Dict.values': function(d){ return $list(d.a.map(function(e){return e[1];})); },
   'Dict.toList': function(d){ return $list(d.a.map(function(e){return $tuple([e[0],e[1]]);})); },
   'Dict.fromList': function(xs){ var pairs=[]; while(xs.$==='::'){ pairs.push([xs.a.vs[0], xs.a.vs[1]]); xs=xs.b; } return $dictFromArray(pairs); },
-  'Dict.foldl': function(f){ return function(acc0){ return function(d){ var acc=acc0; d.a.forEach(function(e){ acc=A3(f,e[0],e[1],acc); }); return acc; }; }; },
-  'Dict.foldr': function(f){ return function(acc0){ return function(d){ var acc=acc0; for(var i=d.a.length-1;i>=0;i--) acc=A3(f,d.a[i][0],d.a[i][1],acc); return acc; }; }; },
-  'Dict.map': function(f){ return function(d){ return {$:'Dict',a:d.a.map(function(e){return [e[0],A2(f,e[0],e[1])];})}; }; },
-  'Dict.filter': function(f){ return function(d){ return {$:'Dict',a:d.a.filter(function(e){return A2(f,e[0],e[1]);})}; }; },
-  'Dict.union': function(a){ return function(b){ var d=b; a.a.forEach(function(e){ d=$dictInsert(d,e[0],e[1]); }); return d; }; },
-  'Dict.intersect': function(a){ return function(b){ return {$:'Dict',a:a.a.filter(function(e){return $dictFind(b.a,e[0])>=0;})}; }; },
-  'Dict.diff': function(a){ return function(b){ return {$:'Dict',a:a.a.filter(function(e){return $dictFind(b.a,e[0])<0;})}; }; },
-  'Dict.update': function(k){ return function(f){ return function(d){ var i=$dictFind(d.a,k); var cur=i>=0?$data('Just',[d.a[i][1]]):$data('Nothing',[]); var r=f(cur); if(r.$==='Just'){ return $dictInsert(d,k,r._[0]); } if(i<0)return d; var a=d.a.slice(); a.splice(i,1); return {$:'Dict',a:a}; }; }; },
-  'Dict.partition': function(f){ return function(d){ var yes=[],no=[]; d.a.forEach(function(e){ (A2(f,e[0],e[1])?yes:no).push(e); }); return $tuple([{$:'Dict',a:yes},{$:'Dict',a:no}]); }; },
-  'Dict.merge': function(left){ return function(both){ return function(right){ return function(la){ return function(rb){ return function(acc){ var L=la.a,R=rb.a,i=0,j=0;
-    while(i<L.length&&j<R.length){ var c=$cmp(L[i][0],R[j][0]); if(c<0){acc=A3(left,L[i][0],L[i][1],acc);i++;} else if(c>0){acc=A3(right,R[j][0],R[j][1],acc);j++;} else {acc=A4(both,L[i][0],L[i][1],R[j][1],acc);i++;j++;} }
-    for(;i<L.length;i++)acc=A3(left,L[i][0],L[i][1],acc); for(;j<R.length;j++)acc=A3(right,R[j][0],R[j][1],acc); return acc; }; }; }; }; }; },
+  'Dict.foldl': F3(function(f,acc0,d){ var acc=acc0, a=d.a; for(var i=0;i<a.length;i++) acc=A3(f,a[i][0],a[i][1],acc); return acc; }),
+  'Dict.foldr': F3(function(f,acc0,d){ var acc=acc0, a=d.a; for(var i=a.length-1;i>=0;i--) acc=A3(f,a[i][0],a[i][1],acc); return acc; }),
+  'Dict.map': F2(function(f,d){ return {$:'Dict',a:d.a.map(function(e){return [e[0],A2(f,e[0],e[1])];})}; }),
+  'Dict.filter': F2(function(f,d){ return {$:'Dict',a:d.a.filter(function(e){return A2(f,e[0],e[1]);})}; }),
+  'Dict.union': F2(function(a,b){ return $dictUnion(a,b); }),
+  'Dict.intersect': F2(function(a,b){ return $dictIntersect(a,b); }),
+  'Dict.diff': F2(function(a,b){ return $dictDiff(a,b); }),
+  'Dict.update': F3(function(k,f,d){ var i=$dictFind(d.a,k); var cur=i>=0?$data('Just',[d.a[i][1]]):$Nothing; var r=f(cur); if(r.$==='Just'){ var a=d.a.slice(); if(i>=0)a[i]=[k,r._[0]]; else a.splice(-i-1,0,[k,r._[0]]); return {$:'Dict',a:a}; } if(i<0)return d; var b=d.a.slice(); b.splice(i,1); return {$:'Dict',a:b}; }),
+  'Dict.partition': F2(function(f,d){ var yes=[],no=[],a=d.a; for(var i=0;i<a.length;i++){ (A2(f,a[i][0],a[i][1])?yes:no).push(a[i]); } return $tuple([{$:'Dict',a:yes},{$:'Dict',a:no}]); }),
+  'Dict.merge': F6(function(left,both,right,la,rb,acc){ var L=la.a,R=rb.a,i=0,j=0; while(i<L.length&&j<R.length){ var c=$cmp(L[i][0],R[j][0]); if(c<0){acc=A3(left,L[i][0],L[i][1],acc);i++;} else if(c>0){acc=A3(right,R[j][0],R[j][1],acc);j++;} else {acc=A4(both,L[i][0],L[i][1],R[j][1],acc);i++;j++;} } for(;i<L.length;i++)acc=A3(left,L[i][0],L[i][1],acc); for(;j<R.length;j++)acc=A3(right,R[j][0],R[j][1],acc); return acc; }),
   'Set.empty': {$:'Set',a:[]},
   'Set.singleton': function(x){ return {$:'Set',a:[x]}; },
-  'Set.insert': function(x){ return function(s){ return $setInsert(s,x); }; },
-  'Set.remove': function(x){ return function(s){ var i=$setFind(s.a,x); if(i<0)return s; var a=s.a.slice(); a.splice(i,1); return {$:'Set',a:a}; }; },
-  'Set.member': function(x){ return function(s){ return $setFind(s.a,x)>=0; }; },
+  'Set.insert': F2(function(x,s){ return $setInsert(s,x); }),
+  'Set.remove': F2(function(x,s){ var i=$setFind(s.a,x); if(i<0)return s; var a=s.a.slice(); a.splice(i,1); return {$:'Set',a:a}; }),
+  'Set.member': F2(function(x,s){ return $setFind(s.a,x)>=0; }),
   'Set.size': function(s){ return s.a.length; },
   'Set.isEmpty': function(s){ return s.a.length===0; },
-  'Set.toList': function(s){ return $list(s.a.slice()); },
+  'Set.toList': function(s){ return $list(s.a); },
   'Set.fromList': function(xs){ var items=[]; while(xs.$==='::'){ items.push(xs.a); xs=xs.b; } return $setFromArray(items); },
-  'Set.foldl': function(f){ return function(acc0){ return function(s){ var acc=acc0; s.a.forEach(function(x){ acc=A2(f,x,acc); }); return acc; }; }; },
-  'Set.foldr': function(f){ return function(acc0){ return function(s){ var acc=acc0; for(var i=s.a.length-1;i>=0;i--) acc=A2(f,s.a[i],acc); return acc; }; }; },
-  'Set.map': function(f){ return function(s){ var r={$:'Set',a:[]}; s.a.forEach(function(x){ r=$setInsert(r,f(x)); }); return r; }; },
-  'Set.filter': function(f){ return function(s){ return {$:'Set',a:s.a.filter(function(x){return f(x);})}; }; },
-  'Set.partition': function(f){ return function(s){ var yes=[],no=[]; s.a.forEach(function(x){ (f(x)?yes:no).push(x); }); return $tuple([{$:'Set',a:yes},{$:'Set',a:no}]); }; },
-  'Set.union': function(a){ return function(b){ var s=a; b.a.forEach(function(x){ s=$setInsert(s,x); }); return s; }; },
-  'Set.intersect': function(a){ return function(b){ return {$:'Set',a:a.a.filter(function(x){return $setFind(b.a,x)>=0;})}; }; },
-  'Set.diff': function(a){ return function(b){ return {$:'Set',a:a.a.filter(function(x){return $setFind(b.a,x)<0;})}; }; },
+  'Set.foldl': F3(function(f,acc0,s){ var acc=acc0, a=s.a; for(var i=0;i<a.length;i++) acc=A2(f,a[i],acc); return acc; }),
+  'Set.foldr': F3(function(f,acc0,s){ var acc=acc0, a=s.a; for(var i=a.length-1;i>=0;i--) acc=A2(f,a[i],acc); return acc; }),
+  'Set.map': F2(function(f,s){ return $setFromArray(s.a.map(function(x){return f(x);})); }),
+  'Set.filter': F2(function(f,s){ return {$:'Set',a:s.a.filter(function(x){return f(x);})}; }),
+  'Set.partition': F2(function(f,s){ var yes=[],no=[],a=s.a; for(var i=0;i<a.length;i++){ (f(a[i])?yes:no).push(a[i]); } return $tuple([{$:'Set',a:yes},{$:'Set',a:no}]); }),
+  'Set.union': F2(function(a,b){ return $setUnion(a,b); }),
+  'Set.intersect': F2(function(a,b){ return $setIntersect(a,b); }),
+  'Set.diff': F2(function(a,b){ return $setDiff(a,b); }),
   'Array.empty': {$:'Array',a:[]},
   'Array.isEmpty': function(arr){ return arr.a.length===0; },
   'Array.length': function(arr){ return arr.a.length; },
-  'Array.repeat': function(n){ return function(x){ var a=[]; for(var i=0;i<n;i++)a.push(x); return {$:'Array',a:a}; }; },
-  'Array.initialize': function(n){ return function(f){ var a=[]; for(var i=0;i<n;i++)a.push(f(i)); return {$:'Array',a:a}; }; },
+  'Array.repeat': F2(function(n,x){ var a=new Array(Math.max(0,n)); for(var i=0;i<n;i++)a[i]=x; return {$:'Array',a:a}; }),
+  'Array.initialize': F2(function(n,f){ var a=new Array(Math.max(0,n)); for(var i=0;i<n;i++)a[i]=f(i); return {$:'Array',a:a}; }),
   'Array.fromList': function(xs){ return {$:'Array',a:$listToArray(xs)}; },
-  'Array.toList': function(arr){ return $list(arr.a.slice()); },
-  'Array.push': function(x){ return function(arr){ return {$:'Array',a:arr.a.concat([x])}; }; },
-  'Array.get': function(i){ return function(arr){ return (i>=0&&i<arr.a.length)?$data('Just',[arr.a[i]]):$data('Nothing',[]); }; },
-  'Array.set': function(i){ return function(x){ return function(arr){ if(i<0||i>=arr.a.length)return arr; var a=arr.a.slice(); a[i]=x; return {$:'Array',a:a}; }; }; },
-  'Array.append': function(a){ return function(b){ return {$:'Array',a:a.a.concat(b.a)}; }; },
-  'Array.map': function(f){ return function(arr){ return {$:'Array',a:arr.a.map(function(x){return f(x);})}; }; },
-  'Array.indexedMap': function(f){ return function(arr){ return {$:'Array',a:arr.a.map(function(x,i){return A2(f,i,x);})}; }; },
-  'Array.foldl': function(f){ return function(acc0){ return function(arr){ var acc=acc0; arr.a.forEach(function(x){ acc=A2(f,x,acc); }); return acc; }; }; },
-  'Array.foldr': function(f){ return function(acc0){ return function(arr){ var acc=acc0; for(var i=arr.a.length-1;i>=0;i--) acc=A2(f,arr.a[i],acc); return acc; }; }; },
-  'Array.slice': function(from){ return function(to){ return function(arr){ var n=arr.a.length; var s=from<0?Math.max(n+from,0):Math.min(from,n); var e=to<0?Math.max(n+to,0):Math.min(to,n); return {$:'Array',a:e>s?arr.a.slice(s,e):[]}; }; }; },
-  'Array.filter': function(f){ return function(arr){ return {$:'Array',a:arr.a.filter(function(x){return f(x);})}; }; },
+  'Array.toList': function(arr){ return $list(arr.a); },
+  'Array.push': F2(function(x,arr){ var a=arr.a.slice(); a.push(x); return {$:'Array',a:a}; }),
+  'Array.get': F2(function(i,arr){ return (i>=0&&i<arr.a.length)?$data('Just',[arr.a[i]]):$Nothing; }),
+  'Array.set': F3(function(i,x,arr){ if(i<0||i>=arr.a.length)return arr; var a=arr.a.slice(); a[i]=x; return {$:'Array',a:a}; }),
+  'Array.append': F2(function(a,b){ return {$:'Array',a:a.a.concat(b.a)}; }),
+  'Array.map': F2(function(f,arr){ return {$:'Array',a:arr.a.map(function(x){return f(x);})}; }),
+  'Array.indexedMap': F2(function(f,arr){ return {$:'Array',a:arr.a.map(function(x,i){return A2(f,i,x);})}; }),
+  'Array.foldl': F3(function(f,acc0,arr){ var acc=acc0, a=arr.a; for(var i=0;i<a.length;i++) acc=A2(f,a[i],acc); return acc; }),
+  'Array.foldr': F3(function(f,acc0,arr){ var acc=acc0, a=arr.a; for(var i=a.length-1;i>=0;i--) acc=A2(f,a[i],acc); return acc; }),
+  'Array.slice': F3(function(from,to,arr){ var n=arr.a.length; var s=from<0?Math.max(n+from,0):Math.min(from,n); var e=to<0?Math.max(n+to,0):Math.min(to,n); return {$:'Array',a:e>s?arr.a.slice(s,e):[]}; }),
+  'Array.filter': F2(function(f,arr){ return {$:'Array',a:arr.a.filter(function(x){return f(x);})}; }),
   'Array.toIndexedList': function(arr){ return $list(arr.a.map(function(x,i){return $tuple([i,x]);})); },
   'Basics.identity': function(x){ return x; },
-  'Basics.always': function(a){ return function(b){ return a; }; },
+  'Basics.always': F2(function(a,b){ return a; }),
   'Basics.never': function(n){ throw new Error('Basics.never: a Never value was somehow created'); },
   'Basics.not': function(b){ return !b; },
   'Basics.negate': function(n){ return -n; },
@@ -185,13 +199,13 @@ var $rt = {
   'Basics.floor': function(n){ return Math.floor(n); },
   'Basics.ceiling': function(n){ return Math.ceil(n); },
   'Basics.truncate': function(n){ return Math.trunc(n); },
-  'Basics.modBy': function(m){ return function(n){ return ((n % m) + m) % m; }; },
-  'Basics.remainderBy': function(m){ return function(n){ return n % m; }; },
-  'Basics.min': function(a){ return function(b){ return $cmp(a,b)<=0?a:b; }; },
-  'Basics.max': function(a){ return function(b){ return $cmp(a,b)>=0?a:b; }; },
-  'Basics.compare': function(a){ return function(b){ return $ord($cmp(a,b)); }; },
-  'Basics.clamp': function(lo){ return function(hi){ return function(x){ return $cmp(x,lo)<0?lo:($cmp(x,hi)>0?hi:x); }; }; },
-  'Basics.xor': function(a){ return function(b){ return a !== b; }; },
+  'Basics.modBy': F2(function(m,n){ return ((n % m) + m) % m; }),
+  'Basics.remainderBy': F2(function(m,n){ return n % m; }),
+  'Basics.min': F2(function(a,b){ return $cmp(a,b)<=0?a:b; }),
+  'Basics.max': F2(function(a,b){ return $cmp(a,b)>=0?a:b; }),
+  'Basics.compare': F2(function(a,b){ return $ord($cmp(a,b)); }),
+  'Basics.clamp': F3(function(lo,hi,x){ return $cmp(x,lo)<0?lo:($cmp(x,hi)>0?hi:x); }),
+  'Basics.xor': F2(function(a,b){ return a !== b; }),
   'Basics.pi': Math.PI,
   'Basics.e': Math.E,
   'Basics.sin': function(n){ return Math.sin(n); },
@@ -200,8 +214,8 @@ var $rt = {
   'Basics.asin': function(n){ return Math.asin(n); },
   'Basics.acos': function(n){ return Math.acos(n); },
   'Basics.atan': function(n){ return Math.atan(n); },
-  'Basics.atan2': function(y){ return function(x){ return Math.atan2(y,x); }; },
-  'Basics.logBase': function(b){ return function(n){ return Math.log(n)/Math.log(b); }; },
+  'Basics.atan2': F2(function(y,x){ return Math.atan2(y,x); }),
+  'Basics.logBase': F2(function(b,n){ return Math.log(n)/Math.log(b); }),
   'Basics.degrees': function(d){ return d*Math.PI/180; },
   'Basics.radians': function(r){ return r; },
   'Basics.turns': function(t){ return t*2*Math.PI; },
@@ -209,62 +223,56 @@ var $rt = {
   'Basics.fromPolar': function(p){ var r=p.vs[0],t=p.vs[1]; return $tuple([r*Math.cos(t), r*Math.sin(t)]); },
   'Basics.isNaN': function(n){ return isNaN(n); },
   'Basics.isInfinite': function(n){ return !isFinite(n) && !isNaN(n); },
-  // List walks below traverse the cons-list directly: one result array at most (no source-array temp),
-  // and the search/aggregate ops allocate nothing and short-circuit. (Was: $listToArray + Array.map.)
-  'List.map': function(f){ return function(xs){ var o=[]; while(xs.$==='::'){ o.push(f(xs.a)); xs=xs.b; } return $list(o); }; },
-  'List.indexedMap': function(f){ return function(xs){ var o=[],i=0; while(xs.$==='::'){ o.push(A2(f,i,xs.a)); i++; xs=xs.b; } return $list(o); }; },
-  'List.filter': function(f){ return function(xs){ var o=[]; while(xs.$==='::'){ if(f(xs.a)) o.push(xs.a); xs=xs.b; } return $list(o); }; },
-  // foldl/foldr copy the captured initial accumulator into a fresh local before looping: a point-free
-  // partial application (e.g. `distinct = List.foldl f []`, `sum = List.foldl (+) 0`) is a single shared
-  // closure, so mutating the captured `acc0` would leak state from one call into the next.
-  'List.foldl': function(f){ return function(acc0){ return function(xs){ var acc=acc0; while(xs.$==='::'){ acc=A2(f,xs.a,acc); xs=xs.b; } return acc; }; }; },
-  'List.foldr': function(f){ return function(acc0){ return function(xs){ var acc=acc0, a=$listToArray(xs); for(var i=a.length-1;i>=0;i--) acc=A2(f,a[i],acc); return acc; }; }; },
+  'List.map': F2(function(f,xs){ var o=[]; while(xs.$==='::'){ o.push(f(xs.a)); xs=xs.b; } return $list(o); }),
+  'List.indexedMap': F2(function(f,xs){ var o=[],i=0; while(xs.$==='::'){ o.push(A2(f,i,xs.a)); i++; xs=xs.b; } return $list(o); }),
+  'List.filter': F2(function(f,xs){ var o=[]; while(xs.$==='::'){ if(f(xs.a)) o.push(xs.a); xs=xs.b; } return $list(o); }),
+  'List.foldl': F3(function(f,acc0,xs){ var acc=acc0; while(xs.$==='::'){ acc=A2(f,xs.a,acc); xs=xs.b; } return acc; }),
+  'List.foldr': F3(function(f,acc0,xs){ var acc=acc0, a=$listToArray(xs); for(var i=a.length-1;i>=0;i--) acc=A2(f,a[i],acc); return acc; }),
   'List.length': function(xs){ var n=0; while(xs.$==='::'){ n++; xs=xs.b; } return n; },
   'List.reverse': function(xs){ var r=$nil; while(xs.$==='::'){ r=$cons(xs.a,r); xs=xs.b; } return r; },
-  'List.member': function(x){ return function(xs){ while(xs.$==='::'){ if($eq(x,xs.a)) return true; xs=xs.b; } return false; }; },
-  'List.append': function(a){ return function(b){ return $append(a,b); }; },
-  'List.concat': function(xss){ var out=[]; $listToArray(xss).forEach(function(xs){ out=out.concat($listToArray(xs)); }); return $list(out); },
-  'List.concatMap': function(f){ return function(xs){ var out=[]; $listToArray(xs).forEach(function(x){ out=out.concat($listToArray(f(x))); }); return $list(out); }; },
-  'List.filterMap': function(f){ return function(xs){ var out=[]; $listToArray(xs).forEach(function(x){ var m=f(x); if(m&&m.$==='Just') out.push(m._[0]); }); return $list(out); }; },
-  'List.map3': function(f){ return function(a){ return function(b){ return function(c){ var aa=$listToArray(a),bb=$listToArray(b),cc=$listToArray(c),n=Math.min(aa.length,bb.length,cc.length),o=[]; for(var i=0;i<n;i++) o.push(A3(f,aa[i],bb[i],cc[i])); return $list(o); }; }; }; },
-  'List.map4': function(f){ return function(a){ return function(b){ return function(c){ return function(d){ var aa=$listToArray(a),bb=$listToArray(b),cc=$listToArray(c),dd=$listToArray(d),n=Math.min(aa.length,bb.length,cc.length,dd.length),o=[]; for(var i=0;i<n;i++) o.push(A4(f,aa[i],bb[i],cc[i],dd[i])); return $list(o); }; }; }; }; },
-  'List.map5': function(f){ return function(a){ return function(b){ return function(c){ return function(d){ return function(e){ var aa=$listToArray(a),bb=$listToArray(b),cc=$listToArray(c),dd=$listToArray(d),ee=$listToArray(e),n=Math.min(aa.length,bb.length,cc.length,dd.length,ee.length),o=[]; for(var i=0;i<n;i++) o.push(A5(f,aa[i],bb[i],cc[i],dd[i],ee[i])); return $list(o); }; }; }; }; }; },
-  'List.repeat': function(n){ return function(x){ var o=[]; for(var i=0;i<n;i++) o.push(x); return $list(o); }; },
-  'List.all': function(f){ return function(xs){ while(xs.$==='::'){ if(!f(xs.a)) return false; xs=xs.b; } return true; }; },
-  'List.any': function(f){ return function(xs){ while(xs.$==='::'){ if(f(xs.a)) return true; xs=xs.b; } return false; }; },
-  'List.maximum': function(xs){ var a=$listToArray(xs); return a.length?$data('Just',[a.reduce(function(m,x){return $cmp(x,m)>0?x:m;})]):$data('Nothing',[]); },
-  'List.minimum': function(xs){ var a=$listToArray(xs); return a.length?$data('Just',[a.reduce(function(m,x){return $cmp(x,m)<0?x:m;})]):$data('Nothing',[]); },
-  'List.sortWith': function(f){ return function(xs){ return $list($listToArray(xs).slice().sort(function(a,b){ return $ordToInt(A2(f,a,b)); })); }; },
-  'List.intersperse': function(sep){ return function(xs){ var a=$listToArray(xs),o=[]; for(var i=0;i<a.length;i++){ if(i>0)o.push(sep); o.push(a[i]); } return $list(o); }; },
-  'List.partition': function(f){ return function(xs){ var yes=[],no=[]; $listToArray(xs).forEach(function(x){ (f(x)?yes:no).push(x); }); return $tuple([$list(yes),$list(no)]); }; },
-  'List.unzip': function(xs){ var a=[],b=[]; $listToArray(xs).forEach(function(p){ a.push(p.vs[0]); b.push(p.vs[1]); }); return $tuple([$list(a),$list(b)]); },
-  'List.unzip3': function(xs){ var a=[],b=[],c=[]; $listToArray(xs).forEach(function(p){ a.push(p.vs[0]); b.push(p.vs[1]); c.push(p.vs[2]); }); return $tuple([$list(a),$list(b),$list(c)]); },
+  'List.member': F2(function(x,xs){ while(xs.$==='::'){ if($eq(x,xs.a)) return true; xs=xs.b; } return false; }),
+  'List.append': F2(function(a,b){ return $append(a,b); }),
+  'List.concat': function(xss){ var out=[]; while(xss.$==='::'){ var xs=xss.a; while(xs.$==='::'){ out.push(xs.a); xs=xs.b; } xss=xss.b; } return $list(out); },
+  'List.concatMap': F2(function(f,xs){ var out=[]; while(xs.$==='::'){ var ys=f(xs.a); while(ys.$==='::'){ out.push(ys.a); ys=ys.b; } xs=xs.b; } return $list(out); }),
+  'List.filterMap': F2(function(f,xs){ var out=[]; while(xs.$==='::'){ var m=f(xs.a); if(m&&m.$==='Just') out.push(m._[0]); xs=xs.b; } return $list(out); }),
+  'List.map3': F4(function(f,a,b,c){ var o=[]; while(a.$==='::'&&b.$==='::'&&c.$==='::'){ o.push(A3(f,a.a,b.a,c.a)); a=a.b; b=b.b; c=c.b; } return $list(o); }),
+  'List.map4': F5(function(f,a,b,c,d){ var o=[]; while(a.$==='::'&&b.$==='::'&&c.$==='::'&&d.$==='::'){ o.push(A4(f,a.a,b.a,c.a,d.a)); a=a.b; b=b.b; c=c.b; d=d.b; } return $list(o); }),
+  'List.map5': F6(function(f,a,b,c,d,e){ var o=[]; while(a.$==='::'&&b.$==='::'&&c.$==='::'&&d.$==='::'&&e.$==='::'){ o.push(A5(f,a.a,b.a,c.a,d.a,e.a)); a=a.b; b=b.b; c=c.b; d=d.b; e=e.b; } return $list(o); }),
+  'List.repeat': F2(function(n,x){ var r=$nil; for(var i=0;i<n;i++) r=$cons(x,r); return r; }),
+  'List.all': F2(function(f,xs){ while(xs.$==='::'){ if(!f(xs.a)) return false; xs=xs.b; } return true; }),
+  'List.any': F2(function(f,xs){ while(xs.$==='::'){ if(f(xs.a)) return true; xs=xs.b; } return false; }),
+  'List.maximum': function(xs){ if(xs.$!=='::') return $Nothing; var m=xs.a; xs=xs.b; while(xs.$==='::'){ if($cmp(xs.a,m)>0) m=xs.a; xs=xs.b; } return $data('Just',[m]); },
+  'List.minimum': function(xs){ if(xs.$!=='::') return $Nothing; var m=xs.a; xs=xs.b; while(xs.$==='::'){ if($cmp(xs.a,m)<0) m=xs.a; xs=xs.b; } return $data('Just',[m]); },
+  'List.sortWith': F2(function(f,xs){ return $list($listToArray(xs).sort(function(a,b){ return $ordToInt(A2(f,a,b)); })); }),
+  'List.intersperse': F2(function(sep,xs){ var o=[],first=true; while(xs.$==='::'){ if(!first)o.push(sep); o.push(xs.a); first=false; xs=xs.b; } return $list(o); }),
+  'List.partition': F2(function(f,xs){ var yes=[],no=[]; while(xs.$==='::'){ (f(xs.a)?yes:no).push(xs.a); xs=xs.b; } return $tuple([$list(yes),$list(no)]); }),
+  'List.unzip': function(xs){ var a=[],b=[]; while(xs.$==='::'){ a.push(xs.a.vs[0]); b.push(xs.a.vs[1]); xs=xs.b; } return $tuple([$list(a),$list(b)]); },
+  'List.unzip3': function(xs){ var a=[],b=[],c=[]; while(xs.$==='::'){ a.push(xs.a.vs[0]); b.push(xs.a.vs[1]); c.push(xs.a.vs[2]); xs=xs.b; } return $tuple([$list(a),$list(b),$list(c)]); },
   'List.sum': function(xs){ var s=0; while(xs.$==='::'){ s+=xs.a; xs=xs.b; } return s; },
   'List.product': function(xs){ var p=1; while(xs.$==='::'){ p*=xs.a; xs=xs.b; } return p; },
-  'List.range': function(lo){ return function(hi){ var out=[]; for(var i=lo;i<=hi;i++) out.push(i); return $list(out); }; },
-  'List.head': function(xs){ return xs.$==='::'?$data('Just',[xs.a]):$data('Nothing',[]); },
-  'List.tail': function(xs){ return xs.$==='::'?$data('Just',[xs.b]):$data('Nothing',[]); },
+  'List.range': F2(function(lo,hi){ var r=$nil; for(var i=hi;i>=lo;i--) r=$cons(i,r); return r; }),
+  'List.head': function(xs){ return xs.$==='::'?$data('Just',[xs.a]):$Nothing; },
+  'List.tail': function(xs){ return xs.$==='::'?$data('Just',[xs.b]):$Nothing; },
   'List.isEmpty': function(xs){ return xs.$==='[]'; },
-  'List.take': function(n){ return function(xs){ return $list($listToArray(xs).slice(0,Math.max(0,n))); }; },
-  'List.drop': function(n){ return function(xs){ return $list($listToArray(xs).slice(Math.max(0,n))); }; },
+  'List.take': F2(function(n,xs){ var o=[]; for(var i=0;i<n&&xs.$==='::';i++,xs=xs.b) o.push(xs.a); return $list(o); }),
+  'List.drop': F2(function(n,xs){ for(var i=0;i<n&&xs.$==='::';i++) xs=xs.b; return xs; }),
   'List.singleton': function(x){ return $cons(x,$nil); },
-  'List.map2': function(f){ return function(xs){ return function(ys){ var a=$listToArray(xs), b=$listToArray(ys), o=[]; for(var i=0;i<Math.min(a.length,b.length);i++) o.push(A2(f,a[i],b[i])); return $list(o); }; }; },
-  'List.sort': function(xs){ return $list($listToArray(xs).slice().sort($cmp)); },
-  'List.sortBy': function(f){ return function(xs){ return $list($listToArray(xs).slice().sort(function(a,b){return $cmp(f(a),f(b));})); }; },
+  'List.map2': F3(function(f,xs,ys){ var o=[]; while(xs.$==='::'&&ys.$==='::'){ o.push(A2(f,xs.a,ys.a)); xs=xs.b; ys=ys.b; } return $list(o); }),
+  'List.sort': function(xs){ return $list($listToArray(xs).sort($cmp)); },
+  'List.sortBy': F2(function(f,xs){ var keyed=[]; while(xs.$==='::'){ keyed.push([f(xs.a), xs.a]); xs=xs.b; } keyed.sort(function(a,b){return $cmp(a[0],b[0]);}); var r=$nil; for(var i=keyed.length-1;i>=0;i--) r=$cons(keyed[i][1],r); return r; }),
   'String.isEmpty': function(s){ return s.length===0; },
   'String.length': function(s){ return s.length; },
   'String.reverse': function(s){ return s.split('').reverse().join(''); },
-  'String.append': function(a){ return function(b){ return a+b; }; },
+  'String.append': F2(function(a,b){ return a+b; }),
   'String.concat': function(xs){ return $listToArray(xs).join(''); },
-  // Regex (elm/regex): a Regex value is $data('$Regex',[source]); a Match is a plain record.
   'Regex.never': $data('$Regex',['(?!)']),
-  'Regex.fromString': function(s){ try { new RegExp(s); return $data('Just',[$data('$Regex',[s])]); } catch(e){ return $data('Nothing',[]); } },
-  'Regex.contains': function(re){ return function(s){ return new RegExp(re._[0]).test(s); }; },
-  'Regex.split': function(re){ return function(s){ return $list(s.split(new RegExp(re._[0]))); }; },
-  'Regex.find': function(re){ return function(s){ var rx=new RegExp(re._[0],'g'),out=[],m,n=0; while((m=rx.exec(s))!==null){ out.push($regexMatch(m, ++n)); if(m.index===rx.lastIndex) rx.lastIndex++; } return $list(out); }; },
-  'Regex.replace': function(re){ return function(f){ return function(s){ var rx=new RegExp(re._[0],'g'),n=0; return s.replace(rx, function(){ var a=arguments; var groups=[].slice.call(a,1,a.length-2); return f($regexMatchOf(a[0], a[a.length-2], ++n, groups)); }); }; }; },
-  'String.join': function(sep){ return function(xs){ return $listToArray(xs).join(sep); }; },
-  'String.split': function(sep){ return function(s){ return $list(sep===''?s.split(''):s.split(sep)); }; },
+  'Regex.fromString': function(s){ try { new RegExp(s); return $data('Just',[$data('$Regex',[s])]); } catch(e){ return $Nothing; } },
+  'Regex.contains': F2(function(re,s){ return $rx(re,false).test(s); }),
+  'Regex.split': F2(function(re,s){ return $list(s.split($rx(re,false))); }),
+  'Regex.find': F2(function(re,s){ var rx=$rx(re,true),out=[],m,n=0; while((m=rx.exec(s))!==null){ out.push($regexMatch(m, ++n)); if(m.index===rx.lastIndex) rx.lastIndex++; } return $list(out); }),
+  'Regex.replace': F3(function(re,f,s){ var rx=$rx(re,true),n=0; return s.replace(rx, function(){ var a=arguments; var groups=[].slice.call(a,1,a.length-2); return f($regexMatchOf(a[0], a[a.length-2], ++n, groups)); }); }),
+  'String.join': F2(function(sep,xs){ return $listToArray(xs).join(sep); }),
+  'String.split': F2(function(sep,s){ return $list(sep===''?s.split(''):s.split(sep)); }),
   'String.words': function(s){ var t=s.trim(); return $list(t===''?[]:t.split(/\s+/)); },
   'String.lines': function(s){ return $list(s.split('\n')); },
   'String.toUpper': function(s){ return s.toUpperCase(); },
@@ -275,19 +283,19 @@ var $rt = {
   'String.fromInt': function(n){ return String(n); },
   'String.fromFloat': function(n){ return String(n); },
   'String.fromChar': function(c){ return String.fromCodePoint(c.c); },
-  'String.toInt': function(s){ var n=parseInt(s,10); return (/^\s*-?\d+\s*$/.test(s) && !isNaN(n))?$data('Just',[n]):$data('Nothing',[]); },
-  'String.toFloat': function(s){ var n=parseFloat(s); return (!isNaN(n))?$data('Just',[n]):$data('Nothing',[]); },
-  'String.contains': function(sub){ return function(s){ return s.indexOf(sub)>=0; }; },
-  'String.startsWith': function(p){ return function(s){ return s.startsWith(p); }; },
-  'String.endsWith': function(p){ return function(s){ return s.endsWith(p); }; },
-  'String.left': function(n){ return function(s){ return s.slice(0,Math.max(0,n)); }; },
-  'String.right': function(n){ return function(s){ return n<=0?'':s.slice(-n); }; },
-  'String.dropLeft': function(n){ return function(s){ return s.slice(Math.max(0,n)); }; },
-  'String.dropRight': function(n){ return function(s){ return n<=0?s:s.slice(0,-n); }; },
-  'String.repeat': function(n){ return function(s){ return s.repeat(Math.max(0,n)); }; },
-  'String.replace': function(a){ return function(b){ return function(s){ return s.split(a).join(b); }; }; },
-  'String.toList': function(s){ return $list(Array.from(s).map(function(ch){return $char(ch.codePointAt(0));})); },
-  'String.fromList': function(xs){ return $listToArray(xs).map(function(c){return String.fromCodePoint(c.c);}).join(''); },
+  'String.toInt': function(s){ var n=parseInt(s,10); return (/^\s*-?\d+\s*$/.test(s) && !isNaN(n))?$data('Just',[n]):$Nothing; },
+  'String.toFloat': function(s){ var n=parseFloat(s); return (!isNaN(n))?$data('Just',[n]):$Nothing; },
+  'String.contains': F2(function(sub,s){ return s.indexOf(sub)>=0; }),
+  'String.startsWith': F2(function(p,s){ return s.startsWith(p); }),
+  'String.endsWith': F2(function(p,s){ return s.endsWith(p); }),
+  'String.left': F2(function(n,s){ return s.slice(0,Math.max(0,n)); }),
+  'String.right': F2(function(n,s){ return n<=0?'':s.slice(-n); }),
+  'String.dropLeft': F2(function(n,s){ return s.slice(Math.max(0,n)); }),
+  'String.dropRight': F2(function(n,s){ return n<=0?s:s.slice(0,-n); }),
+  'String.repeat': F2(function(n,s){ return s.repeat(Math.max(0,n)); }),
+  'String.replace': F3(function(a,b,s){ return s.split(a).join(b); }),
+  'String.toList': function(s){ var o=[]; for(var ch of s) o.push($char(ch.codePointAt(0))); return $list(o); },
+  'String.fromList': function(xs){ var o=[]; while(xs.$==='::'){ o.push(String.fromCodePoint(xs.a.c)); xs=xs.b; } return o.join(''); },
   'Char.toCode': function(c){ return c.c; },
   'Char.fromCode': function(n){ return $char(n); },
   'Char.toUpper': function(c){ return $char(String.fromCodePoint(c.c).toUpperCase().codePointAt(0)); },
@@ -304,53 +312,53 @@ var $rt = {
   'Char.isSpace': function(c){ return c.c===32 || (c.c>=9 && c.c<=13); },
   'Char.isPunctuation': function(c){ return (c.c>=33&&c.c<=47)||(c.c>=58&&c.c<=64)||(c.c>=91&&c.c<=96)||(c.c>=123&&c.c<=126); },
   'Char.isControl': function(c){ return c.c<32 || c.c===127; },
-  'String.map': function(f){ return function(s){ return Array.from(s).map(function(ch){ return String.fromCodePoint(f($char(ch.codePointAt(0))).c); }).join(''); }; },
-  'String.filter': function(f){ return function(s){ return Array.from(s).filter(function(ch){ return f($char(ch.codePointAt(0))); }).join(''); }; },
-  'String.foldl': function(f){ return function(acc0){ return function(s){ var acc=acc0; Array.from(s).forEach(function(ch){ acc=A2(f,$char(ch.codePointAt(0)),acc); }); return acc; }; }; },
-  'String.foldr': function(f){ return function(acc0){ return function(s){ var acc=acc0, a=Array.from(s); for(var i=a.length-1;i>=0;i--) acc=A2(f,$char(a[i].codePointAt(0)),acc); return acc; }; }; },
-  'String.any': function(f){ return function(s){ return Array.from(s).some(function(ch){ return f($char(ch.codePointAt(0))); }); }; },
-  'String.all': function(f){ return function(s){ return Array.from(s).every(function(ch){ return f($char(ch.codePointAt(0))); }); }; },
-  'String.cons': function(c){ return function(s){ return String.fromCodePoint(c.c)+s; }; },
-  'String.uncons': function(s){ if(s.length===0) return $data('Nothing',[]); var a=Array.from(s); return $data('Just',[$tuple([$char(a[0].codePointAt(0)), a.slice(1).join('')])]); },
-  'String.slice': function(from){ return function(to){ return function(s){ var n=s.length; var a=from<0?Math.max(n+from,0):Math.min(from,n); var b=to<0?Math.max(n+to,0):Math.min(to,n); return a<b?s.slice(a,b):''; }; }; },
-  'String.padLeft': function(n){ return function(c){ return function(s){ var t=n-Array.from(s).length; return t>0?String.fromCodePoint(c.c).repeat(t)+s:s; }; }; },
-  'String.padRight': function(n){ return function(c){ return function(s){ var t=n-Array.from(s).length; return t>0?s+String.fromCodePoint(c.c).repeat(t):s; }; }; },
-  'String.pad': function(n){ return function(c){ return function(s){ var t=n-Array.from(s).length; if(t<=0)return s; var f=String.fromCodePoint(c.c); return f.repeat(Math.ceil(t/2))+s+f.repeat(Math.floor(t/2)); }; }; },
-  'String.indexes': function(sub){ return function(s){ var out=[]; if(sub.length){ var i=s.indexOf(sub); while(i>=0){ out.push(i); i=s.indexOf(sub,i+1); } } return $list(out); }; },
-  'String.indices': function(sub){ return function(s){ var out=[]; if(sub.length){ var i=s.indexOf(sub); while(i>=0){ out.push(i); i=s.indexOf(sub,i+1); } } return $list(out); }; },
-  'Bitwise.and': function(a){ return function(b){ return (a & b); }; },
-  'Bitwise.or': function(a){ return function(b){ return (a | b); }; },
-  'Bitwise.xor': function(a){ return function(b){ return (a ^ b); }; },
+  'String.map': F2(function(f,s){ var o=''; for(var ch of s) o+=String.fromCodePoint(f($char(ch.codePointAt(0))).c); return o; }),
+  'String.filter': F2(function(f,s){ var o=''; for(var ch of s) if(f($char(ch.codePointAt(0)))) o+=ch; return o; }),
+  'String.foldl': F3(function(f,acc0,s){ var acc=acc0; for(var ch of s) acc=A2(f,$char(ch.codePointAt(0)),acc); return acc; }),
+  'String.foldr': F3(function(f,acc0,s){ var acc=acc0, a=Array.from(s); for(var i=a.length-1;i>=0;i--) acc=A2(f,$char(a[i].codePointAt(0)),acc); return acc; }),
+  'String.any': F2(function(f,s){ for(var ch of s) if(f($char(ch.codePointAt(0)))) return true; return false; }),
+  'String.all': F2(function(f,s){ for(var ch of s) if(!f($char(ch.codePointAt(0)))) return false; return true; }),
+  'String.cons': F2(function(c,s){ return String.fromCodePoint(c.c)+s; }),
+  'String.uncons': function(s){ if(s.length===0) return $Nothing; var cp=s.codePointAt(0); return $data('Just',[$tuple([$char(cp), s.slice(cp>0xFFFF?2:1)])]); },
+  'String.slice': F3(function(from,to,s){ var n=s.length; var a=from<0?Math.max(n+from,0):Math.min(from,n); var b=to<0?Math.max(n+to,0):Math.min(to,n); return a<b?s.slice(a,b):''; }),
+  'String.padLeft': F3(function(n,c,s){ var t=n-Array.from(s).length; return t>0?String.fromCodePoint(c.c).repeat(t)+s:s; }),
+  'String.padRight': F3(function(n,c,s){ var t=n-Array.from(s).length; return t>0?s+String.fromCodePoint(c.c).repeat(t):s; }),
+  'String.pad': F3(function(n,c,s){ var t=n-Array.from(s).length; if(t<=0)return s; var f=String.fromCodePoint(c.c); return f.repeat(Math.ceil(t/2))+s+f.repeat(Math.floor(t/2)); }),
+  'String.indexes': F2(function(sub,s){ var out=[]; if(sub.length){ var i=s.indexOf(sub); while(i>=0){ out.push(i); i=s.indexOf(sub,i+1); } } return $list(out); }),
+  'String.indices': F2(function(sub,s){ var out=[]; if(sub.length){ var i=s.indexOf(sub); while(i>=0){ out.push(i); i=s.indexOf(sub,i+1); } } return $list(out); }),
+  'Bitwise.and': F2(function(a,b){ return (a & b); }),
+  'Bitwise.or': F2(function(a,b){ return (a | b); }),
+  'Bitwise.xor': F2(function(a,b){ return (a ^ b); }),
   'Bitwise.complement': function(a){ return ~a; },
-  'Bitwise.shiftLeftBy': function(n){ return function(v){ return (v << n); }; },
-  'Bitwise.shiftRightBy': function(n){ return function(v){ return (v >> n); }; },
-  'Bitwise.shiftRightZfBy': function(n){ return function(v){ return (v >>> n); }; },
-  'Maybe.withDefault': function(d){ return function(m){ return m.$==='Just'?m._[0]:d; }; },
-  'Maybe.map': function(f){ return function(m){ return m.$==='Just'?$data('Just',[f(m._[0])]):m; }; },
-  'Maybe.andThen': function(f){ return function(m){ return m.$==='Just'?f(m._[0]):m; }; },
-  'Maybe.map2': function(f){ return function(a){ return function(b){ return (a.$==='Just'&&b.$==='Just')?$data('Just',[A2(f,a._[0],b._[0])]):$data('Nothing',[]); }; }; },
-  'Maybe.map3': function(f){ return function(a){ return function(b){ return function(c){ return (a.$==='Just'&&b.$==='Just'&&c.$==='Just')?$data('Just',[A3(f,a._[0],b._[0],c._[0])]):$data('Nothing',[]); }; }; }; },
-  'Maybe.map4': function(f){ return function(a){ return function(b){ return function(c){ return function(d){ return (a.$==='Just'&&b.$==='Just'&&c.$==='Just'&&d.$==='Just')?$data('Just',[A4(f,a._[0],b._[0],c._[0],d._[0])]):$data('Nothing',[]); }; }; }; }; },
-  'Maybe.map5': function(f){ return function(a){ return function(b){ return function(c){ return function(d){ return function(e){ return (a.$==='Just'&&b.$==='Just'&&c.$==='Just'&&d.$==='Just'&&e.$==='Just')?$data('Just',[A5(f,a._[0],b._[0],c._[0],d._[0],e._[0])]):$data('Nothing',[]); }; }; }; }; }; },
-  'Result.withDefault': function(d){ return function(r){ return r.$==='Ok'?r._[0]:d; }; },
-  'Result.map': function(f){ return function(r){ return r.$==='Ok'?$data('Ok',[f(r._[0])]):r; }; },
-  'Result.map2': function(f){ return function(a){ return function(b){ if(a.$==='Err')return a; if(b.$==='Err')return b; return $data('Ok',[A2(f,a._[0],b._[0])]); }; }; },
-  'Result.map3': function(f){ return function(a){ return function(b){ return function(c){ if(a.$==='Err')return a; if(b.$==='Err')return b; if(c.$==='Err')return c; return $data('Ok',[A3(f,a._[0],b._[0],c._[0])]); }; }; }; },
-  'Result.map4': function(f){ return function(a){ return function(b){ return function(c){ return function(d){ if(a.$==='Err')return a; if(b.$==='Err')return b; if(c.$==='Err')return c; if(d.$==='Err')return d; return $data('Ok',[A4(f,a._[0],b._[0],c._[0],d._[0])]); }; }; }; }; },
-  'Result.map5': function(f){ return function(a){ return function(b){ return function(c){ return function(d){ return function(e){ if(a.$==='Err')return a; if(b.$==='Err')return b; if(c.$==='Err')return c; if(d.$==='Err')return d; if(e.$==='Err')return e; return $data('Ok',[A5(f,a._[0],b._[0],c._[0],d._[0],e._[0])]); }; }; }; }; }; },
-  'Result.mapError': function(f){ return function(r){ return r.$==='Err'?$data('Err',[f(r._[0])]):r; }; },
-  'Result.andThen': function(f){ return function(r){ return r.$==='Ok'?f(r._[0]):r; }; },
-  'Result.toMaybe': function(r){ return r.$==='Ok'?$data('Just',[r._[0]]):$data('Nothing',[]); },
-  'Result.fromMaybe': function(x){ return function(m){ return m.$==='Just'?$data('Ok',[m._[0]]):$data('Err',[x]); }; },
-  'Tuple.pair': function(a){ return function(b){ return $tuple([a,b]); }; },
+  'Bitwise.shiftLeftBy': F2(function(n,v){ return (v << n); }),
+  'Bitwise.shiftRightBy': F2(function(n,v){ return (v >> n); }),
+  'Bitwise.shiftRightZfBy': F2(function(n,v){ return (v >>> n); }),
+  'Maybe.withDefault': F2(function(d,m){ return m.$==='Just'?m._[0]:d; }),
+  'Maybe.map': F2(function(f,m){ return m.$==='Just'?$data('Just',[f(m._[0])]):m; }),
+  'Maybe.andThen': F2(function(f,m){ return m.$==='Just'?f(m._[0]):m; }),
+  'Maybe.map2': F3(function(f,a,b){ return (a.$==='Just'&&b.$==='Just')?$data('Just',[A2(f,a._[0],b._[0])]):$Nothing; }),
+  'Maybe.map3': F4(function(f,a,b,c){ return (a.$==='Just'&&b.$==='Just'&&c.$==='Just')?$data('Just',[A3(f,a._[0],b._[0],c._[0])]):$Nothing; }),
+  'Maybe.map4': F5(function(f,a,b,c,d){ return (a.$==='Just'&&b.$==='Just'&&c.$==='Just'&&d.$==='Just')?$data('Just',[A4(f,a._[0],b._[0],c._[0],d._[0])]):$Nothing; }),
+  'Maybe.map5': F6(function(f,a,b,c,d,e){ return (a.$==='Just'&&b.$==='Just'&&c.$==='Just'&&d.$==='Just'&&e.$==='Just')?$data('Just',[A5(f,a._[0],b._[0],c._[0],d._[0],e._[0])]):$Nothing; }),
+  'Result.withDefault': F2(function(d,r){ return r.$==='Ok'?r._[0]:d; }),
+  'Result.map': F2(function(f,r){ return r.$==='Ok'?$data('Ok',[f(r._[0])]):r; }),
+  'Result.map2': F3(function(f,a,b){ if(a.$==='Err')return a; if(b.$==='Err')return b; return $data('Ok',[A2(f,a._[0],b._[0])]); }),
+  'Result.map3': F4(function(f,a,b,c){ if(a.$==='Err')return a; if(b.$==='Err')return b; if(c.$==='Err')return c; return $data('Ok',[A3(f,a._[0],b._[0],c._[0])]); }),
+  'Result.map4': F5(function(f,a,b,c,d){ if(a.$==='Err')return a; if(b.$==='Err')return b; if(c.$==='Err')return c; if(d.$==='Err')return d; return $data('Ok',[A4(f,a._[0],b._[0],c._[0],d._[0])]); }),
+  'Result.map5': F6(function(f,a,b,c,d,e){ if(a.$==='Err')return a; if(b.$==='Err')return b; if(c.$==='Err')return c; if(d.$==='Err')return d; if(e.$==='Err')return e; return $data('Ok',[A5(f,a._[0],b._[0],c._[0],d._[0],e._[0])]); }),
+  'Result.mapError': F2(function(f,r){ return r.$==='Err'?$data('Err',[f(r._[0])]):r; }),
+  'Result.andThen': F2(function(f,r){ return r.$==='Ok'?f(r._[0]):r; }),
+  'Result.toMaybe': function(r){ return r.$==='Ok'?$data('Just',[r._[0]]):$Nothing; },
+  'Result.fromMaybe': F2(function(x,m){ return m.$==='Just'?$data('Ok',[m._[0]]):$data('Err',[x]); }),
+  'Tuple.pair': F2(function(a,b){ return $tuple([a,b]); }),
   'Tuple.first': function(t){ return t.vs[0]; },
   'Tuple.second': function(t){ return t.vs[1]; },
-  'Tuple.mapFirst': function(f){ return function(t){ return $tuple([f(t.vs[0]), t.vs[1]]); }; },
-  'Tuple.mapSecond': function(f){ return function(t){ return $tuple([t.vs[0], f(t.vs[1])]); }; },
-  'Tuple.mapBoth': function(f){ return function(g){ return function(t){ return $tuple([f(t.vs[0]), g(t.vs[1])]); }; }; },
+  'Tuple.mapFirst': F2(function(f,t){ return $tuple([f(t.vs[0]), t.vs[1]]); }),
+  'Tuple.mapSecond': F2(function(f,t){ return $tuple([t.vs[0], f(t.vs[1])]); }),
+  'Tuple.mapBoth': F3(function(f,g,t){ return $tuple([f(t.vs[0]), g(t.vs[1])]); }),
   'Debug.toString': function(v){ return $show(v,true); },
   'Debug.todo': function(m){ throw new Error('TODO: ' + m); },
-  'Debug.log': function(m){ return function(v){ console.log(m + ': ' + $show(v,true)); return v; }; }
+  'Debug.log': F2(function(m,v){ console.log(m + ': ' + $show(v,true)); return v; })
 };
 function $g(name){ var v=$rt[name]; if (v===undefined) throw new Error('Unbound: '+name); return v; }
 // $a resolves a lazily-chunked app symbol `_$tag$name` at call time. In a classic browser <script>
@@ -366,9 +374,9 @@ $rt['Json.Encode.float']=function(n){ return n; };
 $rt['Json.Encode.string']=function(s){ return s; };
 $rt['Json.Encode.bool']=function(b){ return b; };
 $rt['Json.Encode.null']=null;
-$rt['Json.Encode.list']=function(f){ return function(xs){ return $listToArray(xs).map(function(x){ return f(x); }); }; };
-$rt['Json.Encode.array']=function(f){ return function(arr){ return $rt['Json.Encode.list'](f)($rt['Array.toList'](arr)); }; };
-$rt['Json.Encode.object']=function(pairs){ var o={}; $listToArray(pairs).forEach(function(p){ o[p.vs[0]]=p.vs[1]; }); return o; };
-$rt['Json.Encode.dict']=function(toKey){ return function(toVal){ return function(d){ var o={}; d.a.forEach(function(e){ o[toKey(e[0])]=toVal(e[1]); }); return o; }; }; };
-$rt['Json.Encode.set']=function(toVal){ return function(s){ return s.a.map(function(x){ return toVal(x); }); }; };
-$rt['Json.Encode.encode']=function(indent){ return function(v){ return JSON.stringify(v, null, indent); }; };
+$rt['Json.Encode.list']=F2(function(f,xs){ var o=[]; while(xs.$==='::'){ o.push(f(xs.a)); xs=xs.b; } return o; });
+$rt['Json.Encode.array']=F2(function(f,arr){ return arr.a.map(function(x){ return f(x); }); });
+$rt['Json.Encode.object']=function(pairs){ var o={}; while(pairs.$==='::'){ o[pairs.a.vs[0]]=pairs.a.vs[1]; pairs=pairs.b; } return o; };
+$rt['Json.Encode.dict']=F3(function(toKey,toVal,d){ var o={}, a=d.a; for(var i=0;i<a.length;i++){ o[toKey(a[i][0])]=toVal(a[i][1]); } return o; });
+$rt['Json.Encode.set']=F2(function(toVal,s){ return s.a.map(function(x){ return toVal(x); }); });
+$rt['Json.Encode.encode']=F2(function(indent,v){ return JSON.stringify(v, null, indent); });
