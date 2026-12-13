@@ -56,6 +56,10 @@ public final class BytecodeCompiler {
         compileTail(c, let.body(), shadows ? null : name, arity);
       }
       case Expr.Case ca -> compileCaseTail(c, ca, name, arity);
+      case Expr.BinOp b when b.op().equals("|>") ->
+          compileTail(c, new Expr.App(b.right(), b.left(), b.pos()), name, arity);
+      case Expr.BinOp b when b.op().equals("<|") ->
+          compileTail(c, new Expr.App(b.left(), b.right(), b.pos()), name, arity);
       case Expr.App app when isSelfCall(app, name, arity) -> {
         for (Expr arg : appArgs(app)) {
           compile(c, arg);
@@ -132,7 +136,7 @@ public final class BytecodeCompiler {
       case Expr.IntLit i -> c.add(Instr.of(Op.PUSH_CONST, i.value()));
       case Expr.FloatLit f -> c.add(Instr.of(Op.PUSH_CONST, f.value()));
       case Expr.StrLit s -> c.add(Instr.of(Op.PUSH_CONST, s.value()));
-      case Expr.CharLit ch -> c.add(Instr.of(Op.PUSH_CONST, new ElmChar(ch.codePoint())));
+      case Expr.CharLit ch -> c.add(Instr.of(Op.PUSH_CONST, ElmChar.of(ch.codePoint())));
       case Expr.Shader s ->
           c.add(Instr.of(Op.PUSH_CONST, new pl.matsuo.elm.runtime.ElmData("$Shader", new Object[] {s.source()})));
       case Expr.Unit ignored -> c.add(Instr.of(Op.PUSH_CONST, ElmUnit.INSTANCE));
@@ -201,9 +205,22 @@ public final class BytecodeCompiler {
           throw new IllegalStateException(
               "Derive '" + d.protocolName() + "' must be elaborated before bytecode compilation");
       case Expr.App app -> {
-        compile(c, app.fn());
-        compile(c, app.arg());
-        c.add(Instr.of(Op.APPLY));
+        Expr head = app.fn();
+        if (head instanceof Expr.App) {
+          List<Expr> args = appArgs(app);
+          while (head instanceof Expr.App a) {
+            head = a.fn();
+          }
+          compile(c, head);
+          for (Expr arg : args) {
+            compile(c, arg);
+          }
+          c.add(Instr.ofArg(Op.CALL_N, args.size()));
+        } else {
+          compile(c, head);
+          compile(c, app.arg());
+          c.add(Instr.of(Op.APPLY));
+        }
       }
       case Expr.BinOp b -> compileBinOp(c, b);
       case Expr.Negate n -> {
@@ -238,13 +255,20 @@ public final class BytecodeCompiler {
       patch(c, toEnd, c.size());
       return;
     }
+    if (b.op().equals("|>")) {
+      compile(c, new Expr.App(b.right(), b.left(), b.pos()));
+      return;
+    }
+    if (b.op().equals("<|")) {
+      compile(c, new Expr.App(b.left(), b.right(), b.pos()));
+      return;
+    }
     if (!pl.matsuo.elm.interp.Operators.isBuiltin(b.op())) {
       // A user/package-defined operator: `a op b` is the function `(op)` applied to a then b.
       compile(c, new Expr.Var(null, b.op(), b.pos()));
       compile(c, b.left());
-      c.add(Instr.of(Op.APPLY));
       compile(c, b.right());
-      c.add(Instr.of(Op.APPLY));
+      c.add(Instr.ofArg(Op.CALL_N, 2));
       return;
     }
     compile(c, b.left());

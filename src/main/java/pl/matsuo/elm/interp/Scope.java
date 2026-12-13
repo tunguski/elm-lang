@@ -39,6 +39,16 @@ public final class Scope {
     return parent;
   }
 
+  /** Whether this scope and all enclosing scopes contain zero bindings. */
+  public boolean isEmpty() {
+    for (Scope s = this; s != null; s = s.parent) {
+      if (s.size > 0) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   public void bind(String name, Object value) {
     // Elm patterns are linear and let/parameter names are distinct within a frame, so a name is
     // normally new; scan anyway to preserve HashMap.put's overwrite semantics for any rebind.

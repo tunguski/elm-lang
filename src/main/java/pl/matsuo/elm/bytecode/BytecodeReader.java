@@ -124,7 +124,7 @@ public final class BytecodeReader {
       case BytecodeWriter.OP_LONG -> d.readLong();
       case BytecodeWriter.OP_DOUBLE -> d.readDouble();
       case BytecodeWriter.OP_BOOL -> d.readBoolean();
-      case BytecodeWriter.OP_CHAR -> new ElmChar(d.readInt());
+      case BytecodeWriter.OP_CHAR -> ElmChar.of(d.readInt());
       case BytecodeWriter.OP_UNIT -> ElmUnit.INSTANCE;
       case BytecodeWriter.OP_DATA -> {
         String ctor = d.readUTF();

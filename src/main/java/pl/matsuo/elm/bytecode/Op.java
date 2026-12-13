@@ -26,5 +26,6 @@ public enum Op {
   BIND_PAT, // operand: Pattern; pop value and bind (irrefutable)
   ERROR, // operand: message
   TAIL_CALL, // arg: argument count; rebind the current chunk's params from the stack and jump to 0
-  RETURN // return top of stack
+  RETURN, // return top of stack
+  CALL_N // arg: argument count (>= 2); pop N args + fn, push saturated application
 }

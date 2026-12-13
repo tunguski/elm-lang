@@ -178,7 +178,8 @@ public final class BytecodeInterpreter {
   private Object defineFromChunk(String name, Chunk chunk) {
     Object val =
         chunk.params().isEmpty()
-            ? new Thunk(() -> VM.run(chunk, rootScope.child(), env))
+            ? new Thunk(
+                () -> VM.run(chunk, chunk.compiled().fastFrame ? rootScope : rootScope.child(), env))
             : new BytecodeClosure(chunk, rootScope, env);
     env.defineTopLevel(name, val);
     return val;
@@ -196,6 +197,6 @@ public final class BytecodeInterpreter {
     pl.matsuo.elm.ast.Expr expr = Parser.parseExpression(expression);
     env.registerLetTypes(expr); // a let-local `type` in the expression must be known at runtime
     Chunk chunk = compiler.compileChunk(List.of(), expr, "<expr>");
-    return VM.run(chunk, rootScope.child(), env);
+    return VM.run(chunk, chunk.compiled().fastFrame ? rootScope : rootScope.child(), env);
   }
 }

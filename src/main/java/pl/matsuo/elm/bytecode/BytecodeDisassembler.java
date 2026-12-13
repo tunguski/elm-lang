@@ -62,7 +62,7 @@ public final class BytecodeDisassembler {
   /** Whether the opcode's integer {@code arg} field is meaningful (a count or a jump target). */
   private static boolean hasArg(Op op) {
     return switch (op) {
-      case MAKE_LIST, MAKE_TUPLE, JUMP, JUMP_IF_FALSE, MATCH, TAIL_CALL, APPLY -> true;
+      case MAKE_LIST, MAKE_TUPLE, JUMP, JUMP_IF_FALSE, MATCH, TAIL_CALL, APPLY, CALL_N -> true;
       default -> false;
     };
   }
