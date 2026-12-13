@@ -47,10 +47,26 @@ public final class Parser {
    * assoc} where assoc is 0=left, 1=right, 2=non), so cross-module custom operators parse with their
    * declared precedence. The module's own {@code infix} declarations are layered on top. */
   private Parser(List<Token> tokens, Map<String, int[]> seed, Extensions extensions) {
+    this(tokens, seed, extensions, true);
+  }
+
+  private Parser(
+      List<Token> tokens, Map<String, int[]> seed, Extensions extensions, boolean scanFixities) {
     this.tokens = tokens;
     this.extensions = extensions == null ? Extensions.STANDARD : extensions;
-    this.fixities = OperatorFixities.initial(seed);
-    scanInfixDeclarations();
+    if (scanFixities) {
+      Map<String, OperatorFixities.Fixity> base = OperatorFixities.initial(seed);
+      Map<String, int[]> local = OperatorFixities.scanTokens(tokens);
+      if (local.isEmpty()) {
+        this.fixities = base;
+      } else {
+        Map<String, OperatorFixities.Fixity> merged = new java.util.HashMap<>(base);
+        local.forEach((op, pa) -> merged.put(op, OperatorFixities.fromCodes(pa[0], pa[1])));
+        this.fixities = merged;
+      }
+    } else {
+      this.fixities = OperatorFixities.defaults();
+    }
   }
 
   /** Scans a source for its {@code infix} declarations (delegates to {@link OperatorFixities}). */
@@ -101,7 +117,7 @@ public final class Parser {
 
   /** Parses a type signature string (used by the type checker's prelude signatures). */
   public static Type parseTypeSignature(String source) {
-    Parser parser = new Parser(Lexer.tokenize(source));
+    Parser parser = new Parser(Lexer.tokenize(source), Map.of(), Extensions.STANDARD, false);
     Type t = parser.parseType();
     parser.expect(TokenType.EOF, "end of input");
     return t;

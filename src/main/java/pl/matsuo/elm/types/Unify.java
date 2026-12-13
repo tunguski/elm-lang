@@ -13,25 +13,16 @@ public final class Unify {
 
   private Unify() {}
 
-  // Per-thread recursion depth, so concurrent type-checks (parallel builds) don't share the guard.
-  private static final ThreadLocal<int[]> DEPTH = ThreadLocal.withInitial(() -> new int[1]);
-
   /** Unifies two types, guarding against pathological deep recursion (reported as a type error
    * rather than a {@link StackOverflowError}). */
   public static void unify(Ty a0, Ty b0) {
-    int[] depth = DEPTH.get();
-    if (++depth[0] > 400) {
-      depth[0]--;
-      throw new ElmTypeError("Type is too complex to unify");
-    }
-    try {
-      unify0(a0, b0);
-    } finally {
-      depth[0]--;
-    }
+    unify0(a0, b0, 0);
   }
 
-  private static void unify0(Ty a0, Ty b0) {
+  private static void unify0(Ty a0, Ty b0, int depth) {
+    if (depth > 400) {
+      throw new ElmTypeError("Type is too complex to unify");
+    }
     Ty a = prune(a0);
     Ty b = prune(b0);
     if (a == b) {
@@ -46,16 +37,16 @@ public final class Unify {
       return;
     }
     if (a instanceof Ty.Arrow aa && b instanceof Ty.Arrow bb) {
-      unify(aa.from(), bb.from());
-      unify(aa.to(), bb.to());
+      unify0(aa.from(), bb.from(), depth + 1);
+      unify0(aa.to(), bb.to(), depth + 1);
       return;
     }
     if (a instanceof Ty.Con ca && b instanceof Ty.Con cb) {
       if (!ca.name().equals(cb.name()) || ca.args().size() != cb.args().size()) {
         throw mismatch(a, b);
       }
-      for (int i = 0; i < ca.args().size(); i++) {
-        unify(ca.args().get(i), cb.args().get(i));
+      for (int i = 0, n = ca.args().size(); i < n; i++) {
+        unify0(ca.args().get(i), cb.args().get(i), depth + 1);
       }
       return;
     }
@@ -63,8 +54,8 @@ public final class Unify {
       if (ta.items().size() != tb.items().size()) {
         throw mismatch(a, b);
       }
-      for (int i = 0; i < ta.items().size(); i++) {
-        unify(ta.items().get(i), tb.items().get(i));
+      for (int i = 0, n = ta.items().size(); i < n; i++) {
+        unify0(ta.items().get(i), tb.items().get(i), depth + 1);
       }
       return;
     }
@@ -72,7 +63,7 @@ public final class Unify {
       return;
     }
     if (a instanceof Ty.Record ra && b instanceof Ty.Record rb) {
-      unifyRecords(ra, rb);
+      unifyRecords(ra, rb, depth + 1);
       return;
     }
     throw mismatch(a, b);
@@ -89,10 +80,9 @@ public final class Unify {
       v.link = other;
       return;
     }
-    if (occurs(v, t)) {
+    if (occursAndAdjust(v, t, v.level)) {
       throw new ElmTypeError("Infinite type: " + Types.show(v) + " occurs in " + Types.show(t));
     }
-    adjustLevels(t, v.level);
     if (v.constraint != Constraint.NONE) {
       checkConstraint(v.constraint, t);
     }
@@ -147,68 +137,61 @@ public final class Unify {
 
   // --- records -----------------------------------------------------------
 
-  private static void unifyRecords(Ty.Record a, Ty.Record b) {
-    Map<String, Ty> onlyA = new LinkedHashMap<>();
-    Map<String, Ty> onlyB = new LinkedHashMap<>();
+  private static void unifyRecords(Ty.Record a, Ty.Record b, int depth) {
+    Map<String, Ty> onlyA = null;
+    Map<String, Ty> onlyB = null;
     for (var e : a.fields().entrySet()) {
       Ty other = b.fields().get(e.getKey());
       if (other != null) {
-        unify(e.getValue(), other);
+        unify0(e.getValue(), other, depth);
       } else {
+        if (onlyA == null) onlyA = new LinkedHashMap<>();
         onlyA.put(e.getKey(), e.getValue());
       }
     }
     for (var e : b.fields().entrySet()) {
       if (!a.fields().containsKey(e.getKey())) {
+        if (onlyB == null) onlyB = new LinkedHashMap<>();
         onlyB.put(e.getKey(), e.getValue());
       }
     }
     boolean aClosed = a.tail() == null;
     boolean bClosed = b.tail() == null;
+    boolean hasOnlyA = onlyA != null && !onlyA.isEmpty();
+    boolean hasOnlyB = onlyB != null && !onlyB.isEmpty();
 
     if (aClosed && bClosed) {
-      if (!onlyA.isEmpty() || !onlyB.isEmpty()) {
-        throw recordMismatch(a, b, onlyA, onlyB);
+      if (hasOnlyA || hasOnlyB) {
+        throw recordMismatch(a, b, hasOnlyA ? onlyA : Map.of(), hasOnlyB ? onlyB : Map.of());
       }
       return;
     }
     if (aClosed) {
       // b is open; it cannot require fields a (closed) lacks, and its tail is exactly a's remainder.
-      if (!onlyB.isEmpty()) {
-        throw recordMismatch(a, b, onlyA, onlyB);
+      if (hasOnlyB) {
+        throw recordMismatch(a, b, hasOnlyA ? onlyA : Map.of(), onlyB);
       }
-      unify(b.tail(), new Ty.Record(onlyA, null));
+      unify0(b.tail(), new Ty.Record(hasOnlyA ? onlyA : Map.of(), null), depth);
       return;
     }
     if (bClosed) {
-      if (!onlyA.isEmpty()) {
-        throw recordMismatch(a, b, onlyA, onlyB);
+      if (hasOnlyA) {
+        throw recordMismatch(a, b, onlyA, hasOnlyB ? onlyB : Map.of());
       }
-      unify(a.tail(), new Ty.Record(onlyB, null));
+      unify0(a.tail(), new Ty.Record(hasOnlyB ? onlyB : Map.of(), null), depth);
       return;
     }
     // Both open: if they share the same row variable, the surplus fields are irreconcilable.
     if (prune(a.tail()) == prune(b.tail())) {
-      if (onlyA.isEmpty() && onlyB.isEmpty()) {
+      if (!hasOnlyA && !hasOnlyB) {
         return;
       }
-      throw recordMismatch(a, b, onlyA, onlyB);
+      throw recordMismatch(a, b, hasOnlyA ? onlyA : Map.of(), hasOnlyB ? onlyB : Map.of());
     }
-    // Route each record's surplus through a shared fresh row variable. When a side has no surplus,
-    // bind its row variable straight to the shared one rather than to an empty record `{ | rest }`:
-    // wrapping a bare row variable in an empty open record produces records that re-unify and
-    // re-route without end (an infinite loop), since `{ | r }` is a record, not a plain variable.
-    //
-    // The fresh row variable must live at the level of the row variables it mediates — the *minimum*
-    // of the two tails' levels — NOT level 0. A level-0 row variable is later unified with a closed
-    // record's remainder (see the `aClosed`/`bClosed` branches above), and `adjustLevels(record, 0)`
-    // would then drag every field variable in that remainder (e.g. a record's `msg`) down to level 0,
-    // below the generalization cutoff — so a perfectly polymorphic top-level value (`view : Config
-    // msg -> Html msg`) is generalized as monomorphic and its type leaks across call sites.
     int restLevel = Math.min(levelOf(a.tail()), levelOf(b.tail()));
     Ty rest = new Ty.Var(restLevel, Constraint.NONE);
-    unify(a.tail(), onlyB.isEmpty() ? rest : new Ty.Record(onlyB, rest));
-    unify(b.tail(), onlyA.isEmpty() ? rest : new Ty.Record(onlyA, rest));
+    unify0(a.tail(), hasOnlyB ? new Ty.Record(onlyB, rest) : rest, depth);
+    unify0(b.tail(), hasOnlyA ? new Ty.Record(onlyA, rest) : rest, depth);
   }
 
   /** The level of a row tail (a variable after pruning); a non-variable tail can't constrain the
@@ -219,37 +202,51 @@ public final class Unify {
 
   // --- helpers -----------------------------------------------------------
 
-  private static boolean occurs(Ty.Var v, Ty t0) {
-    Ty t = prune(t0);
-    return switch (t) {
-      case Ty.Var v2 -> v2 == v;
-      case Ty.Arrow a -> occurs(v, a.from()) || occurs(v, a.to());
-      case Ty.Con c -> c.args().stream().anyMatch(x -> occurs(v, x));
-      case Ty.Tuple tup -> tup.items().stream().anyMatch(x -> occurs(v, x));
-      case Ty.Record r ->
-          r.fields().values().stream().anyMatch(x -> occurs(v, x))
-              || (r.tail() != null && occurs(v, r.tail()));
-      case Ty.Unit ignored -> false;
-    };
-  }
-
-  private static void adjustLevels(Ty t0, int level) {
+  /** Single-pass occurs check + level adjustment (no Streams/lambdas). */
+  private static boolean occursAndAdjust(Ty.Var v, Ty t0, int level) {
     Ty t = prune(t0);
     switch (t) {
-      case Ty.Var v -> v.level = Math.min(v.level, level);
-      case Ty.Arrow a -> {
-        adjustLevels(a.from(), level);
-        adjustLevels(a.to(), level);
-      }
-      case Ty.Con c -> c.args().forEach(x -> adjustLevels(x, level));
-      case Ty.Tuple tup -> tup.items().forEach(x -> adjustLevels(x, level));
-      case Ty.Record r -> {
-        r.fields().values().forEach(x -> adjustLevels(x, level));
-        if (r.tail() != null) {
-          adjustLevels(r.tail(), level);
+      case Ty.Var v2 -> {
+        if (v2 == v) {
+          return true;
         }
+        if (v2.level > level) {
+          v2.level = level;
+        }
+        return false;
       }
-      case Ty.Unit ignored -> {}
+      case Ty.Arrow a -> {
+        return occursAndAdjust(v, a.from(), level) || occursAndAdjust(v, a.to(), level);
+      }
+      case Ty.Con c -> {
+        java.util.List<Ty> args = c.args();
+        for (int i = 0, n = args.size(); i < n; i++) {
+          if (occursAndAdjust(v, args.get(i), level)) {
+            return true;
+          }
+        }
+        return false;
+      }
+      case Ty.Tuple tup -> {
+        java.util.List<Ty> items = tup.items();
+        for (int i = 0, n = items.size(); i < n; i++) {
+          if (occursAndAdjust(v, items.get(i), level)) {
+            return true;
+          }
+        }
+        return false;
+      }
+      case Ty.Record r -> {
+        for (Ty f : r.fields().values()) {
+          if (occursAndAdjust(v, f, level)) {
+            return true;
+          }
+        }
+        return r.tail() != null && occursAndAdjust(v, r.tail(), level);
+      }
+      case Ty.Unit ignored -> {
+        return false;
+      }
     }
   }
 

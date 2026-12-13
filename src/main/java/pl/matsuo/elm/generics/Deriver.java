@@ -71,7 +71,15 @@ public final class Deriver {
 
   public Deriver(Context ctx, List<UsingEntry> usings, Position pos) {
     this.ctx = ctx;
-    this.usings = usings == null ? List.of() : usings;
+    if (usings == null || usings.isEmpty()) {
+      this.usings = List.of();
+    } else {
+      List<UsingEntry> pruned = new ArrayList<>(usings.size());
+      for (UsingEntry u : usings) {
+        pruned.add(new UsingEntry(u.expr(), Types.deepPrune(u.inferredType())));
+      }
+      this.usings = pruned;
+    }
     this.pos = pos;
   }
 
@@ -81,8 +89,7 @@ public final class Deriver {
   }
 
   /** Internal helper that tracks recursion cleanly around structural derivation. */
-  private Expr deriveWithRec(ProtocolDef proto, Ty target, String path) {
-    String recKey = proto.canonicalName() + ":" + ProtocolRegistry.tyKey(target);
+  private Expr deriveWithRec(ProtocolDef proto, Ty target, String recKey, String path) {
     String recName = "gen_rec_" + (freshCounter++);
     activeRec.put(recKey, recName);
     recUsed.put(recKey, Boolean.FALSE);
@@ -138,7 +145,7 @@ public final class Deriver {
       return applyInstance(proto, instMatch.get(), path);
     }
 
-    return deriveWithRec(proto, target, path);
+    return deriveWithRec(proto, target, recKey, path);
   }
 
   // --- instance application ----------------------------------------------
@@ -756,7 +763,7 @@ public final class Deriver {
 
   private Optional<Expr> findUsingOverride(ProtocolDef proto, Ty target) {
     for (UsingEntry u : usings) {
-      Ty ut = Types.deepPrune(u.inferredType());
+      Ty ut = u.inferredType();
       if (ut instanceof Ty.Con c
           && c.name().equals(proto.name())
           && c.args().size() >= 1

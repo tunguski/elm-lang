@@ -237,7 +237,7 @@ public final class WasmCompiler {
     // proceed without it (records/strings then fall back to "unsupported").
     Map<Expr, pl.matsuo.elm.types.Ty> nodeTypes;
     try {
-      pl.matsuo.elm.types.Infer infer = new pl.matsuo.elm.types.Infer();
+      pl.matsuo.elm.types.Infer infer = new pl.matsuo.elm.types.Infer().enableNodeTypes();
       infer.inferModule(module, pl.matsuo.elm.types.Signatures.globals());
       nodeTypes = infer.nodeTypes();
     } catch (RuntimeException e) {

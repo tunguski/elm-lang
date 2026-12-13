@@ -65,8 +65,9 @@ public final class BundledLibs {
     return module != null && GENERIC_KNOWN.containsKey(module);
   }
 
-  private static final Pattern MODULE = Pattern.compile("(?m)^module\\s+([A-Za-z0-9_.]+)");
-  private static final Pattern IMPORT = Pattern.compile("(?m)^import\\s+([A-Za-z0-9_.]+)");
+  private static final Pattern MODULE = Pattern.compile("(?m)^(?:port\\s+|effect\\s+)?module\\s+([A-Za-z0-9_.]+)");
+  private static final java.util.concurrent.ConcurrentHashMap<String, List<String>> BUNDLED_IMPORTS =
+      new java.util.concurrent.ConcurrentHashMap<>();
 
   /** Whether {@code module} is one of the auto-resolvable bundled libraries. */
   public static boolean isKnown(String module) {
@@ -75,8 +76,130 @@ public final class BundledLibs {
 
   /** The {@code module} name declared in {@code source}, or {@code "Main"} if none is found. */
   public static String moduleNameOf(String source) {
-    String name = firstMatch(MODULE, source);
+    String name = moduleNameOrNull(source);
     return name == null ? "Main" : name;
+  }
+
+  private static String moduleNameOrNull(String source) {
+    // Fast header scan: module declaration is always near the top (skip leading blanks/comments).
+    int len = source.length();
+    int i = 0;
+    while (i < len) {
+      int lineEnd = source.indexOf('\n', i);
+      int end = lineEnd < 0 ? len : lineEnd;
+      int s = i;
+      while (s < end && (source.charAt(s) == ' ' || source.charAt(s) == '\t' || source.charAt(s) == '\r')) {
+        s++;
+      }
+      if (s < end) {
+        char c = source.charAt(s);
+        if (c == '-' && s + 1 < end && source.charAt(s + 1) == '-') {
+          // line comment
+        } else if (c == '{' && s + 1 < end && source.charAt(s + 1) == '-') {
+          int close = source.indexOf("-}", s + 2);
+          if (close < 0) break;
+          i = close + 2;
+          continue;
+        } else {
+          if (source.startsWith("module ", s) || source.startsWith("port module ", s)
+              || source.startsWith("effect module ", s)) {
+            Matcher m = MODULE.matcher(source.substring(s, end));
+            if (m.find()) {
+              return m.group(1);
+            }
+          }
+          // First non-comment line isn't `module` -> implicit Main.
+          break;
+        }
+      }
+      if (lineEnd < 0) break;
+      i = lineEnd + 1;
+    }
+    return null;
+  }
+
+  /** Extracts imported module names from the import header of {@code source} (stops at first decl). */
+  private static List<String> scanImports(String source) {
+    List<String> out = new ArrayList<>();
+    int len = source.length();
+    int i = 0;
+    boolean inBlockComment = false;
+    int blockDepth = 0;
+    while (i < len) {
+      int lineEnd = source.indexOf('\n', i);
+      int end = lineEnd < 0 ? len : lineEnd;
+      int trimEnd = end;
+      while (trimEnd > i && (source.charAt(trimEnd - 1) == '\r' || source.charAt(trimEnd - 1) == ' ')) {
+        trimEnd--;
+      }
+      if (inBlockComment) {
+        int j = i;
+        while (j + 1 < trimEnd) {
+          if (source.charAt(j) == '{' && source.charAt(j + 1) == '-') {
+            blockDepth++;
+            j += 2;
+          } else if (source.charAt(j) == '-' && source.charAt(j + 1) == '}') {
+            blockDepth--;
+            j += 2;
+            if (blockDepth == 0) {
+              inBlockComment = false;
+              break;
+            }
+          } else {
+            j++;
+          }
+        }
+      } else if (i < trimEnd) {
+        char c0 = source.charAt(i);
+        if (c0 == ' ' || c0 == '\t') {
+          // indented continuation of module/exposing/import header
+        } else if (c0 == '-' && i + 1 < trimEnd && source.charAt(i + 1) == '-') {
+          // line comment
+        } else if (c0 == '{' && i + 1 < trimEnd && source.charAt(i + 1) == '-') {
+          int j = i + 2;
+          blockDepth = 1;
+          while (j + 1 < trimEnd && blockDepth > 0) {
+            if (source.charAt(j) == '{' && source.charAt(j + 1) == '-') {
+              blockDepth++;
+              j += 2;
+            } else if (source.charAt(j) == '-' && source.charAt(j + 1) == '}') {
+              blockDepth--;
+              j += 2;
+            } else {
+              j++;
+            }
+          }
+          if (blockDepth > 0) {
+            inBlockComment = true;
+          }
+        } else if (source.startsWith("import ", i) || source.startsWith("import\t", i)) {
+          int p = i + 6;
+          while (p < trimEnd && (source.charAt(p) == ' ' || source.charAt(p) == '\t')) p++;
+          int start = p;
+          while (p < trimEnd) {
+            char ch = source.charAt(p);
+            if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')
+                || ch == '_' || ch == '.') {
+              p++;
+            } else {
+              break;
+            }
+          }
+          if (p > start) {
+            out.add(source.substring(start, p));
+          }
+        } else if (source.startsWith("module ", i) || source.startsWith("port module ", i)
+            || source.startsWith("effect module ", i)) {
+          // header line
+        } else {
+          // First top-level declaration reached — Elm forbids imports after declarations.
+          break;
+        }
+      }
+      if (lineEnd < 0) break;
+      i = lineEnd + 1;
+    }
+    return out;
   }
 
   /**
@@ -94,25 +217,26 @@ public final class BundledLibs {
     List<String> libs = new ArrayList<>();
     Set<String> present = new HashSet<>();
     for (String s : sources) {
-      String name = firstMatch(MODULE, s);
+      String name = moduleNameOrNull(s);
       if (name != null) {
         present.add(name);
       }
     }
-    Deque<String> toScan = new ArrayDeque<>(sources);
+    Deque<List<String>> toScan = new ArrayDeque<>(sources.size());
+    for (String s : sources) {
+      toScan.add(scanImports(s));
+    }
+    boolean generics = extensions != null && extensions.generics();
     while (!toScan.isEmpty()) {
-      String source = toScan.poll();
-      Matcher m = IMPORT.matcher(source);
-      while (m.find()) {
-        String imp = m.group(1);
+      for (String imp : toScan.poll()) {
         String res = KNOWN.get(imp);
-        if (res == null && extensions != null && extensions.generics()) {
+        if (res == null && generics) {
           res = GENERIC_KNOWN.get(imp);
         }
         if (res != null && present.add(imp)) {
           String libSource = Resources.read(res);
           libs.add(libSource);
-          toScan.add(libSource); // resolve the library's own bundled imports too
+          toScan.add(BUNDLED_IMPORTS.computeIfAbsent(res, k -> List.copyOf(scanImports(libSource))));
         }
       }
     }
@@ -121,10 +245,5 @@ public final class BundledLibs {
     }
     libs.addAll(sources);
     return libs;
-  }
-
-  private static String firstMatch(Pattern p, String s) {
-    Matcher m = p.matcher(s);
-    return m.find() ? m.group(1) : null;
   }
 }

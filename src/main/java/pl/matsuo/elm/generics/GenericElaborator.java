@@ -211,68 +211,81 @@ public final class GenericElaborator {
         }
         yield rewriteExpr(synth, derives, expandedTypes);
       }
-      case Expr.ListLit l ->
-          new Expr.ListLit(
-              l.items().stream().map(x -> rewriteExpr(x, derives, expandedTypes)).toList(), l.pos());
-      case Expr.Tuple t ->
-          new Expr.Tuple(
-              t.items().stream().map(x -> rewriteExpr(x, derives, expandedTypes)).toList(), t.pos());
-      case Expr.Record r ->
-          new Expr.Record(
-              r.fields().stream()
-                  .map(f -> new Expr.Record.Field(f.name(), rewriteExpr(f.value(), derives, expandedTypes)))
-                  .toList(),
-              r.pos());
-      case Expr.RecordUpdate u ->
-          new Expr.RecordUpdate(
-              u.base(),
-              u.fields().stream()
-                  .map(f -> new Expr.Record.Field(f.name(), rewriteExpr(f.value(), derives, expandedTypes)))
-                  .toList(),
-              u.pos());
-      case Expr.RecordAccess a ->
-          new Expr.RecordAccess(rewriteExpr(a.target(), derives, expandedTypes), a.field(), a.pos());
-      case Expr.App app ->
-          new Expr.App(
-              rewriteExpr(app.fn(), derives, expandedTypes),
-              rewriteExpr(app.arg(), derives, expandedTypes),
-              app.pos());
-      case Expr.BinOp b ->
-          new Expr.BinOp(
-              b.op(),
-              rewriteExpr(b.left(), derives, expandedTypes),
-              rewriteExpr(b.right(), derives, expandedTypes),
-              b.pos());
-      case Expr.Negate n ->
-          new Expr.Negate(rewriteExpr(n.operand(), derives, expandedTypes), n.pos());
-      case Expr.If iff ->
-          new Expr.If(
-              rewriteExpr(iff.cond(), derives, expandedTypes),
-              rewriteExpr(iff.thenBranch(), derives, expandedTypes),
-              rewriteExpr(iff.elseBranch(), derives, expandedTypes),
-              iff.pos());
-      case Expr.Lambda l ->
-          new Expr.Lambda(l.params(), rewriteExpr(l.body(), derives, expandedTypes), l.pos());
+      case Expr.ListLit l -> {
+        List<Expr> items = rewriteExprList(l.items(), derives, expandedTypes);
+        yield items == l.items() ? l : new Expr.ListLit(items, l.pos());
+      }
+      case Expr.Tuple t -> {
+        List<Expr> items = rewriteExprList(t.items(), derives, expandedTypes);
+        yield items == t.items() ? t : new Expr.Tuple(items, t.pos());
+      }
+      case Expr.Record r -> {
+        List<Expr.Record.Field> fields = rewriteFields(r.fields(), derives, expandedTypes);
+        yield fields == r.fields() ? r : new Expr.Record(fields, r.pos());
+      }
+      case Expr.RecordUpdate u -> {
+        List<Expr.Record.Field> fields = rewriteFields(u.fields(), derives, expandedTypes);
+        yield fields == u.fields() ? u : new Expr.RecordUpdate(u.base(), fields, u.pos());
+      }
+      case Expr.RecordAccess a -> {
+        Expr target = rewriteExpr(a.target(), derives, expandedTypes);
+        yield target == a.target() ? a : new Expr.RecordAccess(target, a.field(), a.pos());
+      }
+      case Expr.App app -> {
+        Expr fn = rewriteExpr(app.fn(), derives, expandedTypes);
+        Expr arg = rewriteExpr(app.arg(), derives, expandedTypes);
+        yield (fn == app.fn() && arg == app.arg()) ? app : new Expr.App(fn, arg, app.pos());
+      }
+      case Expr.BinOp b -> {
+        Expr l = rewriteExpr(b.left(), derives, expandedTypes);
+        Expr r = rewriteExpr(b.right(), derives, expandedTypes);
+        yield (l == b.left() && r == b.right()) ? b : new Expr.BinOp(b.op(), l, r, b.pos());
+      }
+      case Expr.Negate n -> {
+        Expr op = rewriteExpr(n.operand(), derives, expandedTypes);
+        yield op == n.operand() ? n : new Expr.Negate(op, n.pos());
+      }
+      case Expr.If iff -> {
+        Expr c = rewriteExpr(iff.cond(), derives, expandedTypes);
+        Expr t = rewriteExpr(iff.thenBranch(), derives, expandedTypes);
+        Expr el = rewriteExpr(iff.elseBranch(), derives, expandedTypes);
+        yield (c == iff.cond() && t == iff.thenBranch() && el == iff.elseBranch())
+            ? iff
+            : new Expr.If(c, t, el, iff.pos());
+      }
+      case Expr.Lambda l -> {
+        Expr body = rewriteExpr(l.body(), derives, expandedTypes);
+        yield body == l.body() ? l : new Expr.Lambda(l.params(), body, l.pos());
+      }
       case Expr.Let let -> {
-        List<Decl> defs = new ArrayList<>();
-        for (Decl d : let.defs()) {
+        boolean changed = false;
+        List<Decl> origDefs = let.defs();
+        List<Decl> defs = new ArrayList<>(origDefs.size());
+        boolean hasExp = !expandedTypes.isEmpty();
+        for (Decl d : origDefs) {
           if (d instanceof Decl.Value v) {
-            defs.add(
-                new Decl.Value(
-                    v.name(),
-                    v.params(),
-                    rewriteExpr(v.body(), derives, expandedTypes),
-                    v.annotation().map(t -> rewriteType(t, expandedTypes)),
-                    v.pos()));
+            Expr nb = rewriteExpr(v.body(), derives, expandedTypes);
+            Optional<Type> na = hasExp ? v.annotation().map(t -> rewriteType(t, expandedTypes)) : v.annotation();
+            if (nb != v.body() || !na.equals(v.annotation())) {
+              changed = true;
+              defs.add(new Decl.Value(v.name(), v.params(), nb, na, v.pos()));
+            } else {
+              defs.add(v);
+            }
           } else if (d instanceof Decl.Destructure de) {
-            defs.add(
-                new Decl.Destructure(
-                    de.pattern(), rewriteExpr(de.body(), derives, expandedTypes), de.pos()));
+            Expr nb = rewriteExpr(de.body(), derives, expandedTypes);
+            if (nb != de.body()) {
+              changed = true;
+              defs.add(new Decl.Destructure(de.pattern(), nb, de.pos()));
+            } else {
+              defs.add(de);
+            }
           } else {
             defs.add(d);
           }
         }
-        yield new Expr.Let(defs, rewriteExpr(let.body(), derives, expandedTypes), let.pos());
+        Expr newBody = rewriteExpr(let.body(), derives, expandedTypes);
+        yield (!changed && newBody == let.body()) ? let : new Expr.Let(defs, newBody, let.pos());
       }
       case Expr.Case c ->
           new Expr.Case(
@@ -308,9 +321,51 @@ public final class GenericElaborator {
         pos);
   }
 
+  private static List<Expr> rewriteExprList(
+      List<Expr> items, Map<Expr.Derive, Expr> derives, Map<Type, Type> expandedTypes) {
+    int n = items.size();
+    List<Expr> out = null;
+    for (int i = 0; i < n; i++) {
+      Expr orig = items.get(i);
+      Expr next = rewriteExpr(orig, derives, expandedTypes);
+      if (out != null) {
+        out.add(next);
+      } else if (next != orig) {
+        out = new ArrayList<>(n);
+        for (int j = 0; j < i; j++) out.add(items.get(j));
+        out.add(next);
+      }
+    }
+    return out == null ? items : out;
+  }
+
+  private static List<Expr.Record.Field> rewriteFields(
+      List<Expr.Record.Field> fields,
+      Map<Expr.Derive, Expr> derives,
+      Map<Type, Type> expandedTypes) {
+    int n = fields.size();
+    List<Expr.Record.Field> out = null;
+    for (int i = 0; i < n; i++) {
+      Expr.Record.Field f = fields.get(i);
+      Expr nv = rewriteExpr(f.value(), derives, expandedTypes);
+      if (out != null) {
+        out.add(nv == f.value() ? f : new Expr.Record.Field(f.name(), nv));
+      } else if (nv != f.value()) {
+        out = new ArrayList<>(n);
+        for (int j = 0; j < i; j++) out.add(fields.get(j));
+        out.add(new Expr.Record.Field(f.name(), nv));
+      }
+    }
+    return out == null ? fields : out;
+  }
+
   private static Type rewriteType(Type t, Map<Type, Type> expanded) {
-    if (expanded != null && expanded.containsKey(t)) {
-      return expanded.get(t);
+    if (expanded == null || expanded.isEmpty()) {
+      return t;
+    }
+    Type direct = expanded.get(t);
+    if (direct != null) {
+      return direct;
     }
     return switch (t) {
       case Type.Var _, Type.Unit _ -> t;

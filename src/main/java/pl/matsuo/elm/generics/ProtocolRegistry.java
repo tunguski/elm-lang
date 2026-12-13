@@ -152,36 +152,46 @@ public final class ProtocolRegistry {
 
   /** Canonical string key of an inference {@link Ty} (used for recursion guards & synthetic names). */
   public static String tyKey(Ty t0) {
-    Ty t = Types.deepPrune(t0);
-    return switch (t) {
-      case Ty.Var v -> "v" + v.id;
-      case Ty.Unit ignored -> "Unit";
+    StringBuilder sb = new StringBuilder();
+    appendTyKey(Types.deepPrune(t0), sb);
+    return sb.toString();
+  }
+
+  private static void appendTyKey(Ty t0, StringBuilder sb) {
+    Ty t = Types.prune(t0);
+    switch (t) {
+      case Ty.Var v -> sb.append('v').append(v.id);
+      case Ty.Unit ignored -> sb.append("Unit");
       case Ty.Con c -> {
-        if (c.args().isEmpty()) {
-          yield c.name();
+        sb.append(c.name());
+        List<Ty> args = c.args();
+        for (int i = 0, n = args.size(); i < n; i++) {
+          sb.append('_');
+          appendTyKey(args.get(i), sb);
         }
-        StringBuilder sb = new StringBuilder(c.name());
-        for (Ty a : c.args()) {
-          sb.append("_").append(tyKey(a));
-        }
-        yield sb.toString();
       }
       case Ty.Tuple tu -> {
-        StringBuilder sb = new StringBuilder("Tuple" + tu.items().size());
-        for (Ty item : tu.items()) {
-          sb.append("_").append(tyKey(item));
+        List<Ty> items = tu.items();
+        sb.append("Tuple").append(items.size());
+        for (int i = 0, n = items.size(); i < n; i++) {
+          sb.append('_');
+          appendTyKey(items.get(i), sb);
         }
-        yield sb.toString();
       }
-      case Ty.Arrow a -> "Fn_" + tyKey(a.from()) + "_" + tyKey(a.to());
+      case Ty.Arrow a -> {
+        sb.append("Fn_");
+        appendTyKey(a.from(), sb);
+        sb.append('_');
+        appendTyKey(a.to(), sb);
+      }
       case Ty.Record r -> {
-        StringBuilder sb = new StringBuilder("Rec");
+        sb.append("Rec");
         for (var e : r.fields().entrySet()) {
-          sb.append("_").append(e.getKey()).append("_").append(tyKey(e.getValue()));
+          sb.append('_').append(e.getKey()).append('_');
+          appendTyKey(e.getValue(), sb);
         }
-        yield sb.toString();
       }
-    };
+    }
   }
 
   /**
@@ -190,8 +200,30 @@ public final class ProtocolRegistry {
    * {@code target}. Returns {@code Optional.empty()} on mismatch.
    */
   public static Optional<Map<String, Ty>> matchTarget(Type pattern, Ty target0) {
+    Ty target = Types.prune(target0);
+    // Fast-path rejection before allocating a bindings map (eliminates ~95% of map allocations).
+    if (pattern instanceof Type.Con pc) {
+      if (!(target instanceof Ty.Con tc)
+          || pc.args().size() != tc.args().size()
+          || !pc.name().equals(tc.name())) {
+        return Optional.empty();
+      }
+      if (pc.args().isEmpty()) {
+        return Optional.of(Map.of());
+      }
+    } else if (pattern instanceof Type.Unit) {
+      return target instanceof Ty.Unit ? Optional.of(Map.of()) : Optional.empty();
+    } else if (pattern instanceof Type.Tuple pt) {
+      if (!(target instanceof Ty.Tuple tt) || pt.items().size() != tt.items().size()) {
+        return Optional.empty();
+      }
+    } else if (pattern instanceof Type.Arrow && !(target instanceof Ty.Arrow)) {
+      return Optional.empty();
+    } else if (pattern instanceof Type.Record && !(target instanceof Ty.Record)) {
+      return Optional.empty();
+    }
     Map<String, Ty> bindings = new LinkedHashMap<>();
-    if (matchInto(pattern, target0, bindings)) {
+    if (matchInto(pattern, target, bindings)) {
       return Optional.of(bindings);
     }
     return Optional.empty();
@@ -350,21 +382,38 @@ public final class ProtocolRegistry {
    * declarations and expanded type annotations).
    */
   public static Type tyToAst(Ty t0) {
-    Ty t = Types.deepPrune(t0);
+    return tyToAstPruned(Types.deepPrune(t0));
+  }
+
+  private static Type tyToAstPruned(Ty t0) {
+    Ty t = Types.prune(t0);
     return switch (t) {
       case Ty.Var v -> new Type.Var("t" + v.id);
       case Ty.Unit ignored -> new Type.Unit();
-      case Ty.Arrow a -> new Type.Arrow(tyToAst(a.from()), tyToAst(a.to()));
-      case Ty.Tuple tu -> new Type.Tuple(tu.items().stream().map(ProtocolRegistry::tyToAst).toList());
+      case Ty.Arrow a -> new Type.Arrow(tyToAstPruned(a.from()), tyToAstPruned(a.to()));
+      case Ty.Tuple tu -> {
+        List<Ty> items = tu.items();
+        List<Type> out = new ArrayList<>(items.size());
+        for (int i = 0, n = items.size(); i < n; i++) out.add(tyToAstPruned(items.get(i)));
+        yield new Type.Tuple(out);
+      }
       case Ty.Con c -> {
         int dot = c.name().lastIndexOf('.');
         String mod = dot > 0 ? c.name().substring(0, dot) : null;
         String name = dot > 0 ? c.name().substring(dot + 1) : c.name();
-        yield new Type.Con(mod, name, c.args().stream().map(ProtocolRegistry::tyToAst).toList());
+        List<Ty> args = c.args();
+        if (args.isEmpty()) {
+          yield new Type.Con(mod, name, List.of());
+        }
+        List<Type> out = new ArrayList<>(args.size());
+        for (int i = 0, n = args.size(); i < n; i++) out.add(tyToAstPruned(args.get(i)));
+        yield new Type.Con(mod, name, out);
       }
       case Ty.Record r -> {
-        List<Type.Record.Field> fields = new ArrayList<>();
-        r.fields().forEach((k, v) -> fields.add(new Type.Record.Field(k, tyToAst(v))));
+        List<Type.Record.Field> fields = new ArrayList<>(r.fields().size());
+        for (var e : r.fields().entrySet()) {
+          fields.add(new Type.Record.Field(e.getKey(), tyToAstPruned(e.getValue())));
+        }
         Optional<String> base =
             r.tail() instanceof Ty.Var v ? Optional.of("r" + v.id) : Optional.empty();
         yield new Type.Record(base, fields);

@@ -37,6 +37,8 @@ final class Exhaustiveness {
   }
 
   /** A normalized pattern: either a wildcard or a constructor applied to sub-patterns. */
+  private static final NPat WILD = new NPat.Wild();
+
   private sealed interface NPat {
     record Wild() implements NPat {}
 
@@ -83,8 +85,13 @@ final class Exhaustiveness {
       }
     }
 
+    // Fast path: if the final branch is irrefutable (`_ ->` or `x ->`), the case is exhaustive.
+    if (!tops.isEmpty() && irrefutable(tops.get(tops.size() - 1))) {
+      return;
+    }
+
     // Exhaustiveness via usefulness of a fresh wildcard row.
-    List<NPat[]> matrix = new ArrayList<>();
+    List<NPat[]> matrix = new ArrayList<>(tops.size());
     for (Pattern p : tops) {
       matrix.add(new NPat[] {normalize(p)});
     }
@@ -195,18 +202,23 @@ final class Exhaustiveness {
     List<NPat[]> out = new ArrayList<>();
     for (NPat[] row : matrix) {
       NPat head = row[0];
-      NPat[] tail = java.util.Arrays.copyOfRange(row, 1, row.length);
+      int tailLen = row.length - 1;
       if (head instanceof NPat.Wild) {
-        NPat[] expanded = new NPat[c.arity() + tail.length];
-        java.util.Arrays.fill(expanded, 0, c.arity(), new NPat.Wild());
-        System.arraycopy(tail, 0, expanded, c.arity(), tail.length);
+        NPat[] expanded = new NPat[c.arity() + tailLen];
+        java.util.Arrays.fill(expanded, 0, c.arity(), WILD);
+        if (tailLen > 0) {
+          System.arraycopy(row, 1, expanded, c.arity(), tailLen);
+        }
         out.add(expanded);
       } else if (head instanceof NPat.Ctor ct && ct.key().equals(c.key())) {
-        NPat[] expanded = new NPat[ct.args().size() + tail.length];
-        for (int i = 0; i < ct.args().size(); i++) {
+        int arity = ct.args().size();
+        NPat[] expanded = new NPat[arity + tailLen];
+        for (int i = 0; i < arity; i++) {
           expanded[i] = ct.args().get(i);
         }
-        System.arraycopy(tail, 0, expanded, ct.args().size(), tail.length);
+        if (tailLen > 0) {
+          System.arraycopy(row, 1, expanded, arity, tailLen);
+        }
         out.add(expanded);
       }
     }

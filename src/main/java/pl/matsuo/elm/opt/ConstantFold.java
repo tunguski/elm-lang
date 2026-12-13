@@ -23,13 +23,35 @@ public final class ConstantFold {
       case Expr.Negate n -> foldNegate(fold(n.operand()), n.pos());
       case Expr.BinOp b -> foldBinOp(b.op(), fold(b.left()), fold(b.right()), b.pos());
       case Expr.If iff -> foldIf(fold(iff.cond()), fold(iff.thenBranch()), fold(iff.elseBranch()), iff.pos());
-      case Expr.App app -> new Expr.App(fold(app.fn()), fold(app.arg()), app.pos());
-      case Expr.ListLit l -> new Expr.ListLit(foldAll(l.items()), l.pos());
-      case Expr.Tuple t -> new Expr.Tuple(foldAll(t.items()), t.pos());
-      case Expr.RecordAccess a -> new Expr.RecordAccess(fold(a.target()), a.field(), a.pos());
-      case Expr.Record r -> new Expr.Record(foldFields(r.fields()), r.pos());
-      case Expr.RecordUpdate u -> new Expr.RecordUpdate(u.base(), foldFields(u.fields()), u.pos());
-      case Expr.Lambda lam -> new Expr.Lambda(lam.params(), fold(lam.body()), lam.pos());
+      case Expr.App app -> {
+        Expr f = fold(app.fn());
+        Expr a = fold(app.arg());
+        yield (f == app.fn() && a == app.arg()) ? app : new Expr.App(f, a, app.pos());
+      }
+      case Expr.ListLit l -> {
+        List<Expr> items = foldAll(l.items());
+        yield items == l.items() ? l : new Expr.ListLit(items, l.pos());
+      }
+      case Expr.Tuple t -> {
+        List<Expr> items = foldAll(t.items());
+        yield items == t.items() ? t : new Expr.Tuple(items, t.pos());
+      }
+      case Expr.RecordAccess a -> {
+        Expr t = fold(a.target());
+        yield t == a.target() ? a : new Expr.RecordAccess(t, a.field(), a.pos());
+      }
+      case Expr.Record r -> {
+        List<Expr.Record.Field> fields = foldFields(r.fields());
+        yield fields == r.fields() ? r : new Expr.Record(fields, r.pos());
+      }
+      case Expr.RecordUpdate u -> {
+        List<Expr.Record.Field> fields = foldFields(u.fields());
+        yield fields == u.fields() ? u : new Expr.RecordUpdate(u.base(), fields, u.pos());
+      }
+      case Expr.Lambda lam -> {
+        Expr body = fold(lam.body());
+        yield body == lam.body() ? lam : new Expr.Lambda(lam.params(), body, lam.pos());
+      }
       case Expr.Let let -> foldLet(let);
       case Expr.Case c -> foldCase(c);
       default -> e; // literals, vars, ctors, operators, accessors, shaders, unit
@@ -37,19 +59,37 @@ public final class ConstantFold {
   }
 
   private static List<Expr> foldAll(List<Expr> items) {
-    List<Expr> out = new ArrayList<>(items.size());
-    for (Expr i : items) {
-      out.add(fold(i));
+    int n = items.size();
+    List<Expr> out = null;
+    for (int i = 0; i < n; i++) {
+      Expr orig = items.get(i);
+      Expr folded = fold(orig);
+      if (out != null) {
+        out.add(folded);
+      } else if (folded != orig) {
+        out = new ArrayList<>(n);
+        for (int j = 0; j < i; j++) out.add(items.get(j));
+        out.add(folded);
+      }
     }
-    return out;
+    return out == null ? items : out;
   }
 
   private static List<Expr.Record.Field> foldFields(List<Expr.Record.Field> fields) {
-    List<Expr.Record.Field> out = new ArrayList<>(fields.size());
-    for (Expr.Record.Field f : fields) {
-      out.add(new Expr.Record.Field(f.name(), fold(f.value())));
+    int n = fields.size();
+    List<Expr.Record.Field> out = null;
+    for (int i = 0; i < n; i++) {
+      Expr.Record.Field f = fields.get(i);
+      Expr fv = fold(f.value());
+      if (out != null) {
+        out.add(fv == f.value() ? f : new Expr.Record.Field(f.name(), fv));
+      } else if (fv != f.value()) {
+        out = new ArrayList<>(n);
+        for (int j = 0; j < i; j++) out.add(fields.get(j));
+        out.add(new Expr.Record.Field(f.name(), fv));
+      }
     }
-    return out;
+    return out == null ? fields : out;
   }
 
   /** Folds the bodies of a list of declarations (top-level or in a {@code let}). */
@@ -57,9 +97,11 @@ public final class ConstantFold {
     List<Decl> out = new ArrayList<>(defs.size());
     for (Decl d : defs) {
       if (d instanceof Decl.Value v) {
-        out.add(new Decl.Value(v.name(), v.params(), fold(v.body()), v.annotation(), v.pos()));
+        Expr b = fold(v.body());
+        out.add(b == v.body() ? v : new Decl.Value(v.name(), v.params(), b, v.annotation(), v.pos()));
       } else if (d instanceof Decl.Destructure de) {
-        out.add(new Decl.Destructure(de.pattern(), fold(de.body()), de.pos()));
+        Expr b = fold(de.body());
+        out.add(b == de.body() ? de : new Decl.Destructure(de.pattern(), b, de.pos()));
       } else {
         out.add(d);
       }

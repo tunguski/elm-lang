@@ -63,10 +63,18 @@ public final class OperatorFixities {
    */
   public static final Fixity DEFAULT = new Fixity(0, Assoc.LEFT);
 
+  /** Immutable built-in fixities (shared directly when a module has no custom {@code infix}). */
+  public static Map<String, Fixity> defaults() {
+    return DEFAULTS;
+  }
+
   /** A fresh fixity map: the built-in defaults plus a {@code seed} of fixities declared in *other*
    * modules of the same project (op -> {prec, assoc} where assoc is 0=left, 1=right, 2=non). The
    * parser layers the module's own {@code infix} declarations on top. */
   public static Map<String, Fixity> initial(Map<String, int[]> seed) {
+    if (seed == null || seed.isEmpty()) {
+      return DEFAULTS;
+    }
     Map<String, Fixity> fixities = new HashMap<>(DEFAULTS);
     seed.forEach((op, pa) -> fixities.put(op, fromCodes(pa[0], pa[1])));
     return fixities;
@@ -81,12 +89,15 @@ public final class OperatorFixities {
   /** Scans a source for its {@code infix} declarations, returning op -> {precedence, assoc} (assoc
    * 0=left, 1=right, 2=non). Used to gather a project's operator fixities before parsing each module. */
   public static Map<String, int[]> scanFixities(String source) {
+    if (source.indexOf("infix") < 0) {
+      return Map.of();
+    }
     return scanTokens(Lexer.tokenize(source));
   }
 
   /** As {@link #scanFixities(String)} but over an already-tokenised stream. */
   public static Map<String, int[]> scanTokens(java.util.List<Token> toks) {
-    Map<String, int[]> out = new HashMap<>();
+    Map<String, int[]> out = null;
     for (int i = 0; i + 5 < toks.size(); i++) {
       if (toks.get(i).type() == TokenType.LOWER
           && toks.get(i).text().equals("infix")
@@ -101,9 +112,12 @@ public final class OperatorFixities {
               case "non" -> 2;
               default -> 0;
             };
+        if (out == null) {
+          out = new HashMap<>();
+        }
         out.put(toks.get(i + 4).text(), new int[] {((Long) toks.get(i + 2).value()).intValue(), assoc});
       }
     }
-    return out;
+    return out == null ? Map.of() : out;
   }
 }

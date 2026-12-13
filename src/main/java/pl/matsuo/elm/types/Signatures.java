@@ -10,6 +10,18 @@ public final class Signatures {
 
   private static final Map<String, Scheme> GLOBALS = new HashMap<>();
   private static final Map<String, Scheme> OPERATORS = new HashMap<>();
+  private static final Map<String, Map<String, Scheme>> GLOBALS_BY_MODULE = new HashMap<>();
+  private static final Map<String, Scheme> SCHEME_CACHE = new HashMap<>();
+
+  /** Returns the built-in exports of a single stdlib module (e.g. {@code "Html"} -> member map),
+   * or {@code null} if {@code module} has no built-in signatures. */
+  public static Map<String, Scheme> moduleGlobals(String module) {
+    return GLOBALS_BY_MODULE.get(module);
+  }
+
+  private static Scheme cachedScheme(String sig) {
+    return SCHEME_CACHE.computeIfAbsent(sig, SchemeParser::scheme);
+  }
 
   private static final String[] HTML_ELEMENTS = {
     "div", "span", "p", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "a", "img", "button",
@@ -42,11 +54,18 @@ public final class Signatures {
   }
 
   private static void g(String name, String sig) {
-    GLOBALS.put(name, SchemeParser.scheme(sig));
+    Scheme s = cachedScheme(sig);
+    GLOBALS.put(name, s);
+    int dot = name.lastIndexOf('.');
+    if (dot > 0) {
+      GLOBALS_BY_MODULE
+          .computeIfAbsent(name.substring(0, dot), k -> new HashMap<>())
+          .put(name.substring(dot + 1), s);
+    }
   }
 
   private static void op(String symbol, String sig) {
-    OPERATORS.put(symbol, SchemeParser.scheme(sig));
+    OPERATORS.put(symbol, cachedScheme(sig));
   }
 
   static {
@@ -292,9 +311,12 @@ public final class Signatures {
           "toFloat", "truncate", "turns", "xor"
         }) {
       if (GLOBALS.containsKey(n)) {
-        GLOBALS.put("Basics." + n, GLOBALS.get(n));
+        Scheme s = GLOBALS.get(n);
+        GLOBALS.put("Basics." + n, s);
+        GLOBALS_BY_MODULE.computeIfAbsent("Basics", k -> new HashMap<>()).put(n, s);
       }
     }
+    SCHEME_CACHE.clear();
   }
 
   private static void registerHtml() {

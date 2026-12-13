@@ -45,29 +45,60 @@ public final class Lexer {
           Map.entry("as", TokenType.KW_AS),
           Map.entry("port", TokenType.KW_PORT));
 
+  /** ASCII character-class lookup table for hot-loop operator/ident checks. */
+  private static final boolean[] IS_OP_START = new boolean[128];
+  private static final boolean[] IS_OP_CONT = new boolean[128];
+  private static final String[] ASCII_STRINGS = new String[128];
+
+  static {
+    for (int i = 0; i < OP_CHARS.length(); i++) {
+      IS_OP_START[OP_CHARS.charAt(i)] = true;
+    }
+    for (int i = 0; i < OP_CONT_CHARS.length(); i++) {
+      IS_OP_CONT[OP_CONT_CHARS.charAt(i)] = true;
+    }
+    for (int i = 0; i < 128; i++) {
+      ASCII_STRINGS[i] = String.valueOf((char) i);
+    }
+  }
+
+  private static boolean isOpStart(char c) {
+    return c < 128 && IS_OP_START[c];
+  }
+
+  private static boolean isOpCont(char c) {
+    return c < 128 && IS_OP_CONT[c];
+  }
+
   private final String src;
+  private final int len;
+  private final boolean collectComments;
   private int pos = 0;
   private int line = 1;
   private int col = 1;
   private boolean spaceBefore = false;
-  private final List<Token> out = new ArrayList<>();
-  private final List<Comment> commentsOut = new ArrayList<>();
+  private final List<Token> out;
+  private final List<Comment> commentsOut;
 
   /** A source comment, captured verbatim (including its delimiters) for the formatter. */
   public record Comment(String text, int line, int col, boolean block) {}
 
-  private Lexer(String src) {
+  private Lexer(String src, boolean collectComments) {
     this.src = src;
+    this.len = src.length();
+    this.collectComments = collectComments;
+    this.out = new ArrayList<>(Math.max(16, len / 4));
+    this.commentsOut = collectComments ? new ArrayList<>() : null;
   }
 
   /** Tokenizes the whole source, ending with an {@code EOF} token. */
   public static List<Token> tokenize(String source) {
-    return new Lexer(source).run();
+    return new Lexer(source, false).run();
   }
 
   /** Lexes the source and returns its comments (in source order) — used by the formatter. */
   public static List<Comment> comments(String source) {
-    Lexer lexer = new Lexer(source);
+    Lexer lexer = new Lexer(source, true);
     lexer.run();
     return lexer.commentsOut;
   }
@@ -87,7 +118,7 @@ public final class Lexer {
   // --- character helpers -------------------------------------------------
 
   private boolean atEnd() {
-    return pos >= src.length();
+    return pos >= len;
   }
 
   private char peek(int ahead) {
@@ -129,18 +160,28 @@ public final class Lexer {
         spaceBefore = true;
       } else if (c == '-' && peek(1) == '-') {
         // Line comment to end of line (newline left for the next iteration).
-        Position start = here();
-        int from = pos;
-        while (!atEnd() && cur() != '\n') {
-          advance();
+        if (collectComments) {
+          Position start = here();
+          int from = pos;
+          while (!atEnd() && cur() != '\n') {
+            advance();
+          }
+          commentsOut.add(new Comment(src.substring(from, pos), start.line(), start.col(), false));
+        } else {
+          while (!atEnd() && cur() != '\n') {
+            advance();
+          }
         }
-        commentsOut.add(new Comment(src.substring(from, pos), start.line(), start.col(), false));
         spaceBefore = true;
       } else if (c == '{' && peek(1) == '-') {
-        Position start = here();
-        int from = pos;
-        skipBlockComment();
-        commentsOut.add(new Comment(src.substring(from, pos), start.line(), start.col(), true));
+        if (collectComments) {
+          Position start = here();
+          int from = pos;
+          skipBlockComment();
+          commentsOut.add(new Comment(src.substring(from, pos), start.line(), start.col(), true));
+        } else {
+          skipBlockComment();
+        }
         spaceBefore = true;
       } else {
         break;
@@ -177,7 +218,7 @@ public final class Lexer {
     Position start = here();
     char c = cur();
 
-    if (c == '[' && src.startsWith("[glsl|", pos)) {
+    if (c == '[' && peek(1) == 'g' && src.startsWith("[glsl|", pos)) {
       lexShader(start);
     } else if (Character.isDigit(c)) {
       lexNumber(start);
@@ -214,9 +255,15 @@ public final class Lexer {
       advance();
     }
     String text = src.substring(begin, pos);
-    TokenType kw = KEYWORDS.get(text);
-    if (kw != null) {
-      emit(kw, text, null, start);
+    if (first >= 'a' && first <= 'z') {
+      TokenType kw = KEYWORDS.get(text);
+      if (kw != null) {
+        emit(kw, text, null, start);
+        return;
+      }
+      emit(TokenType.LOWER, text, null, start);
+    } else if (first >= 'A' && first <= 'Z') {
+      emit(TokenType.UPPER, text, null, start);
     } else {
       emit(Character.isUpperCase(first) ? TokenType.UPPER : TokenType.LOWER, text, null, start);
     }
@@ -435,7 +482,7 @@ public final class Lexer {
         }
       }
       default -> {
-        if (OP_CHARS.indexOf(c) >= 0) {
+        if (isOpStart(c)) {
           lexOperatorRun(start);
         } else {
           throw error("Unexpected character '" + c + "'");
@@ -445,13 +492,14 @@ public final class Lexer {
   }
 
   private void single(TokenType type, Position start) {
-    String text = String.valueOf(advance());
+    char ch = advance();
+    String text = ch < 128 ? ASCII_STRINGS[ch] : String.valueOf(ch);
     emit(type, text, null, start);
   }
 
   private void lexOperatorRun(Position start) {
     int begin = pos;
-    while (!atEnd() && OP_CONT_CHARS.indexOf(cur()) >= 0) {
+    while (!atEnd() && isOpCont(cur())) {
       advance();
     }
     String text = src.substring(begin, pos);

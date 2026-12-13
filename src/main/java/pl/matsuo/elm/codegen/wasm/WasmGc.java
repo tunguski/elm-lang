@@ -149,7 +149,7 @@ public final class WasmGc {
             parsed.imports(),
             pl.matsuo.elm.opt.ConstantFold.foldDecls(parsed.decls()),
             parsed.pos());
-    Infer infer = new Infer();
+    Infer infer = new Infer().enableNodeTypes();
     Map<String, Scheme> schemes = infer.inferModule(module, Signatures.globals());
     Map<Expr, Ty> nodeTypes = infer.nodeTypes();
 

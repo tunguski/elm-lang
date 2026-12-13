@@ -49,7 +49,18 @@ public final class Infer {
    * finishes), so it alone may fall back to the unqualified local binding. */
   private String currentModule;
   private final Map<Expr, Ty> numericLiterals = new IdentityHashMap<>();
+  private boolean recordNodeTypes = false;
   private final Map<Expr, Ty> nodeTypes = new IdentityHashMap<>();
+  /** Cached per-module exported values+constructors for O(|M|) {@code exposing (..)} imports. */
+  private final Map<String, Map<String, Scheme>> moduleExportsByModule = new HashMap<>();
+  /** Reusable exhaustiveness checker sharing this Infer's union tables. */
+  private Exhaustiveness exhaustiveness;
+
+  /** Enables recording per-expression inferred types for {@link #nodeTypes()} (used by WASM). */
+  public Infer enableNodeTypes() {
+    this.recordNodeTypes = true;
+    return this;
+  }
   /** Constructors (union variants and record-alias constructors) the last module declared. */
   private final Map<String, Scheme> declaredCtors = new HashMap<>();
   /** Type aliases the last module declared (so a project checker can re-expose them). */
@@ -381,10 +392,20 @@ public final class Infer {
         importedCtors.forEach(globals::putIfAbsent);
       }
       if (imp.exposing().open()) {
-        String prefix = imp.module() + ".";
-        for (String key : new java.util.ArrayList<>(globals.keySet())) {
-          if (key.startsWith(prefix)) {
-            globals.putIfAbsent(key.substring(prefix.length()), globals.get(key));
+        Map<String, Scheme> modExports = moduleExportsByModule.get(imp.module());
+        if (modExports != null) {
+          modExports.forEach(globals::putIfAbsent);
+        } else {
+          Map<String, Scheme> builtinMod = Signatures.moduleGlobals(imp.module());
+          if (builtinMod != null) {
+            builtinMod.forEach(globals::putIfAbsent);
+          } else {
+            String prefix = imp.module() + ".";
+            for (String key : new java.util.ArrayList<>(globals.keySet())) {
+              if (key.startsWith(prefix)) {
+                globals.putIfAbsent(key.substring(prefix.length()), globals.get(key));
+              }
+            }
           }
         }
       } else {
@@ -532,7 +553,9 @@ public final class Infer {
         Ty ty = failed.contains(name) ? new Ty.Var(outer + 1, Ty.Constraint.NONE) : Types.prune(placeholders.get(name));
         Scheme s = Types.generalize(ty, outer);
         result.put(name, s);
-        env = env.extend(name, s); // visible (generalized) to later groups
+        // Put generalized top-level bindings into module `globals` HashMap (O(1) lookup) rather
+        // than appending onto the `TypeEnv` linked list (which made every lookup O(N) per decl).
+        globals.put(name, s);
       }
     }
     result.putAll(ports); // ports are values too; expose their declared types
@@ -691,6 +714,7 @@ public final class Infer {
   public Map<String, Scheme> inferProject(List<Module> modules, Map<String, Scheme> base) {
     List<Module> ordered = orderByImports(modules);
     Map<String, Scheme> globals = new HashMap<>(base);
+    moduleExportsByModule.clear();
     moduleAliasesByModule.clear();
     moduleCtorsByModule.clear();
     moduleUnionsByModule.clear();
@@ -715,8 +739,16 @@ public final class Infer {
         throw e.inModule(m.name());
       }
       String prefix = m.name() + ".";
-      values.forEach((n, s) -> globals.put(prefix + n, s));
-      declaredCtors.forEach((n, s) -> globals.put(prefix + n, s));
+      Map<String, Scheme> modAll = new HashMap<>((values.size() + declaredCtors.size()) * 2);
+      values.forEach((n, s) -> {
+        globals.put(prefix + n, s);
+        modAll.put(n, s);
+      });
+      declaredCtors.forEach((n, s) -> {
+        globals.put(prefix + n, s);
+        modAll.put(n, s);
+      });
+      moduleExportsByModule.put(m.name(), modAll);
       // Record this module's own constructors so the modules that import it (and only those) can
       // resolve them unqualified — `import M exposing (Type(..))` brings M's constructors into scope.
       // Scoping per import (rather than a flat project-wide table) keeps two modules' same-named
@@ -967,11 +999,16 @@ public final class Infer {
   private Ty astToTy(Type type, Map<String, Ty> vars) {
     return switch (type) {
       case Type.Var v -> vars.computeIfAbsent(v.name(), n -> fresh());
-      case Type.Unit ignored -> new Ty.Unit();
+      case Type.Unit ignored -> Ty.UNIT;
       case Type.Arrow a -> new Ty.Arrow(astToTy(a.from(), vars), astToTy(a.to(), vars));
-      case Type.Tuple t -> new Ty.Tuple(t.items().stream().map(x -> astToTy(x, vars)).toList());
+      case Type.Tuple t -> {
+        List<Type> items = t.items();
+        List<Ty> out = new ArrayList<>(items.size());
+        for (int i = 0, n = items.size(); i < n; i++) out.add(astToTy(items.get(i), vars));
+        yield new Ty.Tuple(out);
+      }
       case Type.Record r -> {
-        Map<String, Ty> fields = new LinkedHashMap<>();
+        Map<String, Ty> fields = new LinkedHashMap<>(r.fields().size() * 2);
         for (Type.Record.Field f : r.fields()) {
           fields.put(f.name(), astToTy(f.type(), vars));
         }
@@ -986,22 +1023,32 @@ public final class Infer {
           }
         }
         AliasDef alias = resolveAlias(c.module(), c.name());
-        // Guard against alias cycles (e.g. `type alias Io = Posix.Io`, where the dropped module
-        // qualifier makes the body refer to the same name): expand each alias at most once on a path,
-        // otherwise treat it as an opaque constructor instead of recursing forever. The key is the
-        // DEFINING module + name, so a nested cross-module alias sharing a simple name (a `B.Model`
-        // field of type `A.Model doc`) is not mistaken for a self-cycle and dropped opaque.
-        String key = aliasKey(c.module(), c.name());
-        if (alias != null && alias.params().size() == c.args().size() && expandingAliases.add(key)) {
-          Map<String, Ty> sub = new HashMap<>();
-          for (int i = 0; i < alias.params().size() && i < c.args().size(); i++) {
-            sub.put(alias.params().get(i), astToTy(c.args().get(i), vars));
+        if (alias != null && alias.params().size() == c.args().size()) {
+          String key = aliasKey(c.module(), c.name());
+          if (expandingAliases.add(key)) {
+            Map<String, Ty> sub = new HashMap<>(alias.params().size() * 2);
+            for (int i = 0, n = alias.params().size(); i < n; i++) {
+              sub.put(alias.params().get(i), astToTy(c.args().get(i), vars));
+            }
+            Ty expanded = astToTy(alias.body(), sub);
+            expandingAliases.remove(key);
+            yield expanded;
           }
-          Ty expanded = astToTy(alias.body(), sub);
-          expandingAliases.remove(key);
-          yield expanded;
         }
-        yield new Ty.Con(c.name(), c.args().stream().map(x -> astToTy(x, vars)).toList());
+        List<Type> cargs = c.args();
+        if (cargs.isEmpty()) {
+          yield switch (c.name()) {
+            case "Int" -> Ty.INT;
+            case "Float" -> Ty.FLOAT;
+            case "Bool" -> Ty.BOOL;
+            case "String" -> Ty.STRING;
+            case "Char" -> Ty.CHAR;
+            default -> new Ty.Con(c.name());
+          };
+        }
+        List<Ty> out = new ArrayList<>(cargs.size());
+        for (int i = 0, n = cargs.size(); i < n; i++) out.add(astToTy(cargs.get(i), vars));
+        yield new Ty.Con(c.name(), out);
       }
     };
   }
@@ -1024,7 +1071,9 @@ public final class Infer {
   public Ty infer(TypeEnv env, Expr expr) {
     try {
       Ty t = infer0(env, expr);
-      nodeTypes.put(expr, t);
+      if (recordNodeTypes) {
+        nodeTypes.put(expr, t);
+      }
       return t;
     } catch (ElmTypeError e) {
       // Attach the innermost expression's location (and a hint) the first time an error bubbles
@@ -1257,10 +1306,12 @@ public final class Infer {
         }
       }
     }
+    Map<String, Ty> valuePlaceholders = new HashMap<>();
     for (Decl d : let.defs()) {
       if (d instanceof Decl.Value v) {
         Ty ph = fresh();
         bindings.add(new Binding(v.name(), ph));
+        valuePlaceholders.put(v.name(), ph);
         rec = rec.extend(v.name(), Scheme.mono(ph));
       }
     }
@@ -1268,8 +1319,7 @@ public final class Infer {
       switch (d) {
         case Decl.Value v -> {
           Ty rhs = v.params().isEmpty() ? infer(rec, v.body()) : inferLambda(rec, v.params(), v.body());
-          Ty ph = bindings.stream().filter(b -> b.name().equals(v.name())).findFirst().get().placeholder();
-          Unify.unify(ph, rhs);
+          Unify.unify(valuePlaceholders.get(v.name()), rhs);
         }
         case Decl.Destructure de -> {
           Map<String, Ty> binds = new LinkedHashMap<>();
@@ -1312,7 +1362,10 @@ public final class Infer {
                 + Types.show(result) + "`.");
       }
     }
-    new Exhaustiveness(unionCtors, ctorUnion, ctorArity).check(c);
+    if (exhaustiveness == null) {
+      exhaustiveness = new Exhaustiveness(unionCtors, ctorUnion, ctorArity);
+    }
+    exhaustiveness.check(c);
     return result;
   }
 
@@ -1326,7 +1379,7 @@ public final class Infer {
         binds.put(v.name(), t);
         yield t;
       }
-      case Pattern.Unit ignored -> new Ty.Unit();
+      case Pattern.Unit ignored -> Ty.UNIT;
       case Pattern.IntLit ignored -> fresh(Ty.Constraint.NUMBER);
       case Pattern.StrLit ignored -> Ty.STRING;
       case Pattern.CharLit ignored -> Ty.CHAR;
@@ -1479,9 +1532,6 @@ public final class Infer {
       return s;
     }
     Scheme s = env.lookup(name);
-    if (s == null) {
-      s = env.globals().get(name);
-    }
     if (s == null) {
       throw new ElmTypeError("Unknown name: " + name + suggest(name, env));
     }
@@ -1642,29 +1692,40 @@ public final class Infer {
                 return Infer.this.resolveProtocol(module, name);
               }
 
+              private final Map<String, List<InstanceDef>> instancesCache = new HashMap<>();
+
               @Override
               public List<InstanceDef> instancesOf(String canonicalProtocol) {
-                List<InstanceDef> combined =
-                    new ArrayList<>(instances.getOrDefault(canonicalProtocol, List.of()));
-                // Include canonical default instances declared in the protocol's own defining module
-                // even when the caller only imported a higher-level module (e.g. `Json.SetterMap`
-                // delegating `fieldProtocol = Json.Codec.Codec` without user importing `Json.Codec`).
-                int dot = canonicalProtocol.lastIndexOf('.');
-                if (dot > 0) {
-                  String protoMod = canonicalProtocol.substring(0, dot);
-                  Map<String, List<InstanceDef>> modInsts = moduleInstancesByModule.get(protoMod);
-                  if (modInsts != null) {
-                    List<InstanceDef> defaults = modInsts.get(canonicalProtocol);
-                    if (defaults != null) {
+                return instancesCache.computeIfAbsent(
+                    canonicalProtocol,
+                    key -> {
+                      List<InstanceDef> base = instances.getOrDefault(key, List.of());
+                      int dot = key.lastIndexOf('.');
+                      if (dot <= 0) {
+                        return base;
+                      }
+                      String protoMod = key.substring(0, dot);
+                      Map<String, List<InstanceDef>> modInsts = moduleInstancesByModule.get(protoMod);
+                      if (modInsts == null) {
+                        return base;
+                      }
+                      List<InstanceDef> defaults = modInsts.get(key);
+                      if (defaults == null || defaults.isEmpty()) {
+                        return base;
+                      }
+                      if (base.isEmpty()) {
+                        return defaults;
+                      }
+                      List<InstanceDef> combined = new ArrayList<>(base.size() + defaults.size());
+                      combined.addAll(base);
+                      java.util.Set<InstanceDef> seen = new java.util.HashSet<>(base);
                       for (InstanceDef d : defaults) {
-                        if (!combined.contains(d)) {
+                        if (seen.add(d)) {
                           combined.add(d);
                         }
                       }
-                    }
-                  }
-                }
-                return combined;
+                      return combined;
+                    });
               }
 
               @Override
@@ -1829,18 +1890,19 @@ public final class Infer {
     throw new ElmTypeError("First argument to `Fields` must be a type constructor or alias.");
   }
 
+  private Ty resolveTeaMsgFromMatch(InstanceMatch match) {
+    Type assocMsg = match.instance().assocTypes().get("Msg");
+    if (assocMsg == null) {
+      return null;
+    }
+    return Types.deepPrune(astToTy(assocMsg, new HashMap<>(match.typeVarBindings())));
+  }
+
   private Ty resolveTeaMsgType(Ty modelTy0) {
     Ty modelTy = Types.deepPrune(modelTy0);
     List<InstanceDef> compInsts = instances.getOrDefault("Tea.Component", List.of());
     Optional<InstanceMatch> match = ProtocolRegistry.findComponentInstance(compInsts, modelTy);
-    if (match.isEmpty()) {
-      return null;
-    }
-    Type assocMsg = match.get().instance().assocTypes().get("Msg");
-    if (assocMsg == null) {
-      return null;
-    }
-    return Types.deepPrune(astToTy(assocMsg, new HashMap<>(match.get().typeVarBindings())));
+    return match.isEmpty() ? null : resolveTeaMsgFromMatch(match.get());
   }
 
   private SynthesizedMsgUnion synthesizeTeaMsgUnion(Ty modelTy0, Position pos) {
@@ -1869,7 +1931,7 @@ public final class Infer {
         if (match.isEmpty()) {
           continue; // sparse matching: skip plain parent fields like `title : String`
         }
-        Ty childMsgTy = resolveTeaMsgType(fty);
+        Ty childMsgTy = resolveTeaMsgFromMatch(match.get());
         if (childMsgTy == null) {
           throw new ElmTypeError(
               "`Tea.Component` instance for field `" + fname + " : " + Types.show(fty)
@@ -1901,7 +1963,7 @@ public final class Infer {
         if (match.isEmpty()) {
           continue;
         }
-        Ty childMsgTy = resolveTeaMsgType(payloadTy);
+        Ty childMsgTy = resolveTeaMsgFromMatch(match.get());
         if (childMsgTy == null) {
           continue;
         }

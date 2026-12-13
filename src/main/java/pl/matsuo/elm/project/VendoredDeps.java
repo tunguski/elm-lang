@@ -148,6 +148,10 @@ public final class VendoredDeps {
       }
       git(null, "clone", "--quiet", dep.repo(), dest.toString());
     }
+    if (present && isHeadAtCommit(dest, dep.ref())) {
+      // Already checked out at the exact pinned commit SHA — skip git fetch/rev-parse/checkout.
+      return dest;
+    }
     if (!frozen) {
       git(dest, "fetch", "--quiet", "--tags", "--force", "origin");
     }
@@ -158,6 +162,29 @@ public final class VendoredDeps {
             : dep.ref();
     git(dest, "-c", "advice.detachedHead=false", "checkout", "--force", "--quiet", target);
     return dest;
+  }
+
+  /** True when {@code ref} looks like a commit SHA (7..40 hex chars) matching {@code .git/HEAD}. */
+  private static boolean isHeadAtCommit(Path dest, String ref) {
+    if (ref == null || ref.length() < 7 || ref.length() > 40) {
+      return false;
+    }
+    for (int i = 0; i < ref.length(); i++) {
+      char c = ref.charAt(i);
+      if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
+        return false;
+      }
+    }
+    Path head = dest.resolve(".git/HEAD");
+    if (!Files.isRegularFile(head)) {
+      return false;
+    }
+    try {
+      String h = Files.readString(head, StandardCharsets.UTF_8).trim();
+      return h.length() == 40 && h.regionMatches(true, 0, ref, 0, ref.length());
+    } catch (IOException e) {
+      return false;
+    }
   }
 
   // --- helpers -----------------------------------------------------------
