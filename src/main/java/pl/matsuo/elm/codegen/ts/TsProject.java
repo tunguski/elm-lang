@@ -62,7 +62,14 @@ public final class TsProject {
     List<Module> modules =
         ext.generics()
             ? pl.matsuo.elm.generics.GenericElaborator.elaborateSources(sources, ext)
-            : sources.stream().map(Parser::parseModule).toList();
+            : sources.stream()
+                .map(s -> pl.matsuo.elm.interp.BundledLibs.parseModule(s, Map.of(), ext))
+                .toList();
+    return buildModules(modules, opts);
+  }
+
+  /** Compiles pre-parsed (and already-elaborated) {@link Module} ASTs into a TS/JS project. */
+  public static Output buildModules(List<Module> modules, Options opts) {
     if (modules.isEmpty()) {
       throw new ElmRuntimeError("no Elm sources to compile");
     }

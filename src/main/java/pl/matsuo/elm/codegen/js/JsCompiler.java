@@ -284,6 +284,11 @@ public final class JsCompiler {
       pl.matsuo.elm.config.Extensions extensions, String... sources) {
     List<Module> modules =
         pl.matsuo.elm.generics.GenericElaborator.elaborateSources(List.of(sources), extensions);
+    return appBundleModules(modules);
+  }
+
+  /** Browser app bundle from pre-parsed (and already-elaborated) {@link Module} ASTs. */
+  public static String appBundleModules(List<Module> modules) {
     Map<String, ModuleInfo> scope = buildScope(modules);
     String mainId = Js.qualifiedId(sanitizeTag(entryModule(modules).name()), "main");
     return Js.lines(JsRuntime.SOURCE, JsRuntime.DOM, compileModules(modules, scope), Js.mount(mainId))

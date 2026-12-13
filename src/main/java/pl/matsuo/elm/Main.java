@@ -199,6 +199,20 @@ public final class Main implements Runnable {
     return typeError(pl.matsuo.elm.config.Extensions.STANDARD, sources);
   }
 
+  /** Single-pass frontend check+compile result: either compiled modules or a type error message. */
+  record CheckResult(pl.matsuo.elm.types.TypeChecker.CompiledProject compiled, String error) {}
+
+  static CheckResult checkAndCompile(pl.matsuo.elm.config.Extensions extensions, String... sources) {
+    try {
+      return new CheckResult(
+          pl.matsuo.elm.types.TypeChecker.compileProject(extensions, sources), null);
+    } catch (ElmTypeError e) {
+      return new CheckResult(null, e.getMessage());
+    } catch (RuntimeException ignored) {
+      return new CheckResult(null, null);
+    }
+  }
+
   static String typeError(pl.matsuo.elm.config.Extensions extensions, String... sources) {
     try {
       if (sources.length > 1) {

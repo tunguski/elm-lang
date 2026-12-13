@@ -46,6 +46,16 @@ public final class Project {
     this(rawSources, tracked, pl.matsuo.elm.config.Extensions.STANDARD);
   }
 
+  private Project(boolean prebuilt, List<Module> prebuiltModules, java.util.Set<String> tracked) {
+    this.tracked = tracked;
+    for (Module module : prebuiltModules) {
+      checkUniqueTopLevel(module);
+      modules.put(module.name(), module);
+    }
+    this.globals = new HashMap<>(Prelude.builtins());
+    initModules();
+  }
+
   private Project(
       List<String> rawSources,
       java.util.Set<String> tracked,
@@ -69,12 +79,18 @@ public final class Project {
         projectFixities.putAll(Parser.scanFixities(source));
       }
       for (String source : sources) {
-        Module module = Parser.parseModule(source, projectFixities);
+        Module module =
+            BundledLibs.parseModule(
+                source, projectFixities, pl.matsuo.elm.config.Extensions.STANDARD);
         checkUniqueTopLevel(module);
         modules.put(module.name(), module);
       }
     }
+    this.globals = new HashMap<>(Prelude.builtins());
+    initModules();
+  }
 
+  private void initModules() {
     Map<String, Integer> preludeCtorArity = Prelude.defaultCtorArity();
     // Per-module constructor tables (each module's OWN types), so a qualified `Game.Move` resolves to
     // Game's union constructor rather than another module's record-alias `Move`, and so each module's
@@ -91,17 +107,7 @@ public final class Project {
       ownRecords.put(m.name(), records);
     }
 
-    globals = new HashMap<>(Prelude.builtins());
-
     for (Module m : modules.values()) {
-      // The flat fallback constructor tables are MODULE-LOCAL: this module's own constructors win,
-      // then those brought into scope by its imports, then the Prelude defaults. Scoping the fallback
-      // per module (rather than one shared project-wide table) stops a constructor name reused across
-      // modules — e.g. a nullary `Duplicate` in one and a `Duplicate Int` in another — from resolving
-      // to the wrong arity when referenced UNQUALIFIED through an import (the name isn't in the
-      // importing module's OWN table, so resolution previously fell through to a colliding global
-      // table and built a nullary value as an unsaturated function → "Non-exhaustive pattern match on
-      // <builtin …>"). Mirrors the type checker's per-import constructor scoping (see Infer).
       Map<String, Integer> ctorArity = new HashMap<>(ownUnions.get(m.name()));
       Map<String, List<String>> recordCtors = new HashMap<>(ownRecords.get(m.name()));
       for (Module.Import imp : m.imports()) {
@@ -122,6 +128,11 @@ public final class Project {
     for (Module m : modules.values()) {
       loadModule(m);
     }
+  }
+
+  /** Loads pre-parsed (and already-elaborated) modules without re-parsing or re-elaborating. */
+  public static Project loadModules(List<Module> modules) {
+    return new Project(true, modules, null);
   }
 
   public static Project load(String... sources) {

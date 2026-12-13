@@ -74,13 +74,21 @@ final class Run implements Callable<Integer> {
       try {
         pl.matsuo.elm.config.Extensions extensions = Main.resolveExtensions(ext, null);
         String source = Files.readString(file);
-        if (!noCheck && Main.typeError(extensions, source) instanceof String msg) {
-          System.out.println(pl.matsuo.elm.util.Ansi.error("Type error:", msg));
-          return 1;
+        pl.matsuo.elm.types.TypeChecker.CompiledProject compiled = null;
+        if (!noCheck) {
+          Main.CheckResult cr = Main.checkAndCompile(extensions, source);
+          if (cr.error() != null) {
+            System.out.println(pl.matsuo.elm.util.Ansi.error("Type error:", cr.error()));
+            return 1;
+          }
+          compiled = cr.compiled();
         }
         Object v;
         if (backend.equals("bytecode")) {
           v = BytecodeInterpreter.load(source, extensions).value(value);
+        } else if (compiled != null) {
+          String modName = compiled.modules().get(compiled.modules().size() - 1).name();
+          v = pl.matsuo.elm.interp.Project.loadModules(compiled.modules()).value(modName, value);
         } else {
           // If the program imports pure bundled libraries (List.Extra, …), run it as a project so
           // those imports resolve; otherwise keep the fast single-module path.
@@ -200,9 +208,14 @@ final class Ts implements Callable<Integer> {
         System.out.println("elm ts: nothing to compile — pass a .elm file or --project");
         return 1;
       }
-      if (!noCheck && Main.typeError(extensions, sources.toArray(new String[0])) instanceof String msg) {
-        System.out.println(pl.matsuo.elm.util.Ansi.error("Type error:", msg));
-        return 1;
+      pl.matsuo.elm.types.TypeChecker.CompiledProject compiled = null;
+      if (!noCheck) {
+        Main.CheckResult cr = Main.checkAndCompile(extensions, sources.toArray(new String[0]));
+        if (cr.error() != null) {
+          System.out.println(pl.matsuo.elm.util.Ansi.error("Type error:", cr.error()));
+          return 1;
+        }
+        compiled = cr.compiled();
       }
 
       var target = pl.matsuo.elm.codegen.ts.FrameworkTarget.of(framework);
@@ -210,11 +223,13 @@ final class Ts implements Callable<Integer> {
           lang.equalsIgnoreCase("js")
               ? pl.matsuo.elm.codegen.ts.TsPrinter.Lang.JS
               : pl.matsuo.elm.codegen.ts.TsPrinter.Lang.TS;
+      var tsOpts =
+          new pl.matsuo.elm.codegen.ts.TsProject.Options(
+              language, target, appName(sources), mainModule, extensions);
       var built =
-          pl.matsuo.elm.codegen.ts.TsProject.build(
-              sources,
-              new pl.matsuo.elm.codegen.ts.TsProject.Options(
-                  language, target, appName(sources), mainModule, extensions));
+          compiled != null
+              ? pl.matsuo.elm.codegen.ts.TsProject.buildModules(compiled.modules(), tsOpts)
+              : pl.matsuo.elm.codegen.ts.TsProject.build(sources, tsOpts);
       pl.matsuo.elm.codegen.ts.TsProject.write(built, output);
 
       System.out.println(
@@ -238,7 +253,7 @@ final class Ts implements Callable<Integer> {
       if (name != null) {
         return name;
       }
-      String module = pl.matsuo.elm.parser.Parser.parseModule(sources.get(sources.size() - 1)).name();
+      String module = pl.matsuo.elm.interp.BundledLibs.moduleNameOf(sources.get(sources.size() - 1));
       return module.toLowerCase(java.util.Locale.ROOT).replace('.', '-');
     }
   }
@@ -331,9 +346,14 @@ final class Make implements Callable<Integer> {
           }
         }
         String[] arr = sources.toArray(new String[0]);
-        if (!noCheck && Main.typeError(extensions, arr) instanceof String msg) {
-          System.out.println(pl.matsuo.elm.util.Ansi.error("Type error:", msg));
-          return 1;
+        pl.matsuo.elm.types.TypeChecker.CompiledProject compiled = null;
+        if (!noCheck) {
+          Main.CheckResult cr = Main.checkAndCompile(extensions, arr);
+          if (cr.error() != null) {
+            System.out.println(pl.matsuo.elm.util.Ansi.error("Type error:", cr.error()));
+            return 1;
+          }
+          compiled = cr.compiled();
         }
         if (split != null && !split.isEmpty()) {
           return makeSplit(arr);
@@ -341,7 +361,9 @@ final class Make implements Callable<Integer> {
         String bundle =
             (cache != null && extensions.isStandard())
                 ? JsCompiler.appBundleProjectCached(cache, arr)
-                : JsCompiler.appBundleProject(extensions, arr);
+                : (compiled != null
+                    ? JsCompiler.appBundleModules(compiled.modules())
+                    : JsCompiler.appBundleProject(extensions, arr));
         String js = optimize ? pl.matsuo.elm.codegen.js.JsOptimizer.optimize(bundle) : bundle;
         String artifact =
             output.endsWith(".js")

@@ -68,19 +68,73 @@ public final class TypeChecker {
     return checkProject(Extensions.STANDARD, sources);
   }
 
-  public static Map<String, String> checkProject(Extensions extensions, String... sources) {
-    List<String> resolved = pl.matsuo.elm.interp.BundledLibs.resolve(List.of(sources), extensions);
-    List<Module> modules = new ArrayList<>();
-    Map<String, String> sourceByModule = new LinkedHashMap<>();
+  /**
+   * Result of a single unified frontend pass: parsed (and, when {@code --ext=generics} is enabled,
+   * already elaborated) {@link Module} ASTs plus the entry module's inferred types. Passing this to
+   * backends ({@code JsCompiler.appBundleModules}, {@code TsProject.buildModules}, {@code
+   * Project.loadModules}) eliminates 2–3× redundant lex/parse/infer/derive passes.
+   */
+  public record CompiledProject(List<Module> modules, Map<String, String> types) {}
+
+  /**
+   * Single-pass frontend: resolves bundled libraries, scans project fixities, parses each module
+   * once (reusing cached bundled-lib ASTs), type-checks via {@link Infer}, and — when generics are
+   * enabled — elaborates using the exact same {@link Infer} instance.
+   */
+  public static CompiledProject compileProject(Extensions extensions, String... sources) {
+    Extensions ext = extensions == null ? Extensions.STANDARD : extensions;
+    List<String> resolved = pl.matsuo.elm.interp.BundledLibs.resolve(List.of(sources), ext);
+    Map<String, int[]> projectFixities = new java.util.HashMap<>();
     for (String s : resolved) {
-      Module m = Parser.parseModule(s, extensions);
+      projectFixities.putAll(Parser.scanFixities(s));
+    }
+    List<Module> modules = new ArrayList<>(resolved.size());
+    Map<String, String> sourceByModule = new LinkedHashMap<>(resolved.size() * 2);
+    for (String s : resolved) {
+      Module m = pl.matsuo.elm.interp.BundledLibs.parseModule(s, projectFixities, ext);
+      modules.add(m);
+      sourceByModule.put(m.name(), s);
+    }
+    List<Module> unique = pl.matsuo.elm.generics.GenericElaborator.deduplicateModules(modules);
+    String entry = sources[sources.length - 1];
+    try {
+      Infer infer = new Infer(ext);
+      Map<String, Scheme> schemes =
+          unique.size() == 1
+              ? infer.inferModule(unique.get(0), Signatures.globals())
+              : infer.inferProject(unique, Signatures.globals());
+      Map<String, String> result = new LinkedHashMap<>(schemes.size() * 2);
+      schemes.forEach((name, scheme) -> result.put(name, Types.show(scheme.body())));
+      List<Module> finalModules =
+          ext.generics()
+              ? pl.matsuo.elm.generics.GenericElaborator.elaborateWithInfer(unique, infer)
+              : unique;
+      return new CompiledProject(finalModules, result);
+    } catch (ElmTypeErrors errs) {
+      throw combine(sourceByModule, entry, errs);
+    } catch (ElmTypeError err) {
+      throw locate(sourceFor(sourceByModule, entry, err), err);
+    }
+  }
+
+  public static Map<String, String> checkProject(Extensions extensions, String... sources) {
+    Extensions ext = extensions == null ? Extensions.STANDARD : extensions;
+    List<String> resolved = pl.matsuo.elm.interp.BundledLibs.resolve(List.of(sources), ext);
+    Map<String, int[]> projectFixities = new java.util.HashMap<>();
+    for (String s : resolved) {
+      projectFixities.putAll(Parser.scanFixities(s));
+    }
+    List<Module> modules = new ArrayList<>(resolved.size());
+    Map<String, String> sourceByModule = new LinkedHashMap<>(resolved.size() * 2);
+    for (String s : resolved) {
+      Module m = pl.matsuo.elm.interp.BundledLibs.parseModule(s, projectFixities, ext);
       modules.add(m);
       sourceByModule.put(m.name(), s); // so an error from module M is rendered against M's source
     }
     String entry = sources[sources.length - 1];
     try {
-      Map<String, Scheme> schemes = new Infer(extensions).inferProject(modules, Signatures.globals());
-      Map<String, String> result = new LinkedHashMap<>();
+      Map<String, Scheme> schemes = new Infer(ext).inferProject(modules, Signatures.globals());
+      Map<String, String> result = new LinkedHashMap<>(schemes.size() * 2);
       schemes.forEach((name, scheme) -> result.put(name, Types.show(scheme.body())));
       return result;
     } catch (ElmTypeErrors errs) {

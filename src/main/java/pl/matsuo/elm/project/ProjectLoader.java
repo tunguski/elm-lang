@@ -96,7 +96,9 @@ public final class ProjectLoader {
       throw new UncheckedIOException(e);
     }
 
-    checkLockfile(root, text, frozen);
+    // Parse elm.json once for both source-directories and dependency/lockfile checks.
+    Map<String, Version> deps = resolvedDependencies(text);
+    checkLockfile(root, deps, frozen);
 
     List<String> sources = new ArrayList<>();
 
@@ -123,7 +125,7 @@ public final class ProjectLoader {
     }
 
     // 2) Resolved dependencies' sources from the package cache (skipping the built-in packages).
-    for (Map.Entry<String, Version> dep : resolvedDependencies(text).entrySet()) {
+    for (Map.Entry<String, Version> dep : deps.entrySet()) {
       if (BUNDLED.contains(dep.getKey())) {
         continue;
       }
@@ -140,8 +142,7 @@ public final class ProjectLoader {
    * dependencies but no lockfile, or whose lock disagrees on a version, is a warning by default and a
    * hard error under {@code frozen}. A project with no dependencies needs no lockfile.
    */
-  private static void checkLockfile(Path root, String elmJsonText, boolean frozen) {
-    Map<String, Version> deps = resolvedDependencies(elmJsonText);
+  private static void checkLockfile(Path root, Map<String, Version> deps, boolean frozen) {
     if (deps.isEmpty()) {
       return; // nothing to lock
     }

@@ -52,9 +52,9 @@ public final class GenericElaborator {
     for (String source : sources) {
       projectFixities.putAll(Parser.scanFixities(source));
     }
-    List<Module> parsed = new ArrayList<>();
+    List<Module> parsed = new ArrayList<>(sources.size());
     for (String source : sources) {
-      parsed.add(Parser.parseModule(source, projectFixities, extensions));
+      parsed.add(BundledLibs.parseModule(source, projectFixities, extensions));
     }
     if (!extensions.generics()) {
       return parsed;
@@ -70,20 +70,28 @@ public final class GenericElaborator {
     if (!extensions.generics()) {
       return modules;
     }
-    // Deduplicate by module name (keeping the last occurrence — e.g. the CLI entry file when
-    // `--project` also discovered it in source-directories) so every module elaborated was inferred.
-    Map<String, Module> dedup = new java.util.LinkedHashMap<>();
-    for (Module m : modules) {
-      dedup.remove(m.name());
-      dedup.put(m.name(), m);
-    }
-    List<Module> unique = new ArrayList<>(dedup.values());
+    List<Module> unique = deduplicateModules(modules);
     Infer infer = new Infer(extensions);
     if (unique.size() == 1) {
       infer.inferModule(unique.get(0), Signatures.globals());
     } else {
       infer.inferProject(unique, Signatures.globals());
     }
+    return elaborateWithInfer(unique, infer);
+  }
+
+  /** Deduplicates modules by name, keeping the last occurrence (so the CLI entry wins). */
+  public static List<Module> deduplicateModules(List<Module> modules) {
+    Map<String, Module> dedup = new java.util.LinkedHashMap<>(modules.size() * 2);
+    for (Module m : modules) {
+      dedup.remove(m.name());
+      dedup.put(m.name(), m);
+    }
+    return new ArrayList<>(dedup.values());
+  }
+
+  /** Elaborates already-inferred modules using the given {@link Infer} instance (zero second pass). */
+  public static List<Module> elaborateWithInfer(List<Module> unique, Infer infer) {
     List<Module> out = new ArrayList<>(unique.size());
     for (Module m : unique) {
       out.add(elaborateModule(m, infer));

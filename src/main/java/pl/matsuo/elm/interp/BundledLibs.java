@@ -68,6 +68,41 @@ public final class BundledLibs {
   private static final Pattern MODULE = Pattern.compile("(?m)^(?:port\\s+|effect\\s+)?module\\s+([A-Za-z0-9_.]+)");
   private static final java.util.concurrent.ConcurrentHashMap<String, List<String>> BUNDLED_IMPORTS =
       new java.util.concurrent.ConcurrentHashMap<>();
+  /** Identity-keyed resource path for every bundled library source string loaded via {@link Resources#read}. */
+  private static final java.util.concurrent.ConcurrentHashMap<String, String> BUNDLED_SOURCE_RES =
+      new java.util.concurrent.ConcurrentHashMap<>();
+  /** Cached immutable parsed ASTs for bundled libraries (keyed by {@code resPath + "|" + generics}). */
+  private static final java.util.concurrent.ConcurrentHashMap<String, pl.matsuo.elm.ast.Module>
+      BUNDLED_AST_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
+
+  /**
+   * Parses {@code source}, returning a cached immutable {@link pl.matsuo.elm.ast.Module} AST when
+   * {@code source} is a known bundled library and no project-wide custom {@code infix} fixities
+   * override operator parsing.
+   */
+  public static pl.matsuo.elm.ast.Module parseModule(
+      String source,
+      Map<String, int[]> projectFixities,
+      pl.matsuo.elm.config.Extensions extensions) {
+    if (projectFixities == null || projectFixities.isEmpty()) {
+      String res = BUNDLED_SOURCE_RES.get(source);
+      if (res != null) {
+        boolean gen = extensions != null && extensions.generics();
+        String key = res + "|" + gen;
+        pl.matsuo.elm.ast.Module cached = BUNDLED_AST_CACHE.get(key);
+        if (cached != null) {
+          return cached;
+        }
+        pl.matsuo.elm.ast.Module parsed =
+            pl.matsuo.elm.parser.Parser.parseModule(
+                source, Map.of(), gen ? pl.matsuo.elm.config.Extensions.ALL : pl.matsuo.elm.config.Extensions.STANDARD);
+        BUNDLED_AST_CACHE.putIfAbsent(key, parsed);
+        return parsed;
+      }
+    }
+    return pl.matsuo.elm.parser.Parser.parseModule(
+        source, projectFixities == null ? Map.of() : projectFixities, extensions);
+  }
 
   /** Whether {@code module} is one of the auto-resolvable bundled libraries. */
   public static boolean isKnown(String module) {
@@ -235,6 +270,7 @@ public final class BundledLibs {
         }
         if (res != null && present.add(imp)) {
           String libSource = Resources.read(res);
+          BUNDLED_SOURCE_RES.putIfAbsent(libSource, res);
           libs.add(libSource);
           toScan.add(BUNDLED_IMPORTS.computeIfAbsent(res, k -> List.copyOf(scanImports(libSource))));
         }
