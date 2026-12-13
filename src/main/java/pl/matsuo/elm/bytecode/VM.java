@@ -69,23 +69,31 @@ public final class VM {
         }
         case MAKE_TUPLE -> {
           int n = in.arg();
-          Object[] vs = new Object[n];
-          for (int i = n - 1; i >= 0; i--) {
-            vs[i] = stack[--sp];
+          if (n == 2) {
+            Object b = stack[--sp];
+            Object a = stack[--sp];
+            stack[sp++] = ElmTuple.pair(a, b);
+          } else if (n == 3) {
+            Object c = stack[--sp];
+            Object b = stack[--sp];
+            Object a = stack[--sp];
+            stack[sp++] = ElmTuple.triple(a, b, c);
+          } else {
+            Object[] vs = new Object[n];
+            for (int i = n - 1; i >= 0; i--) {
+              vs[i] = stack[--sp];
+            }
+            stack[sp++] = new ElmTuple(vs);
           }
-          stack[sp++] = new ElmTuple(vs);
         }
         case MAKE_RECORD -> {
           String[] names = (String[]) in.operand();
+          ElmRecord.Layout layout = ElmRecord.Layout.forNames(names);
           Object[] vals = new Object[names.length];
           for (int i = names.length - 1; i >= 0; i--) {
-            vals[i] = stack[--sp];
+            vals[layout.slots()[i]] = stack[--sp];
           }
-          LinkedHashMap<String, Object> m = new LinkedHashMap<>(names.length * 2);
-          for (int i = 0; i < names.length; i++) {
-            m.put(names[i], vals[i]);
-          }
-          stack[sp++] = ElmRecord.fromOwned(m);
+          stack[sp++] = ElmRecord.of(layout.shape(), vals);
         }
         case RECORD_UPDATE -> {
           String[] names = (String[]) in.operand();

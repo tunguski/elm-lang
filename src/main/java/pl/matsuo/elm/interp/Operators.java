@@ -198,13 +198,22 @@ public final class Operators {
     }
     if (l instanceof pl.matsuo.elm.runtime.ElmRecord a
         && r instanceof pl.matsuo.elm.runtime.ElmRecord b) {
-      java.util.Map<String, Object> bf = b.fields();
-      if (a.fields().size() != bf.size()) {
+      int n = a.size();
+      if (n != b.size()) {
         return false;
       }
-      for (var e : a.fields().entrySet()) {
-        Object bv = bf.get(e.getKey());
-        if (bv == null || !equals(e.getValue(), bv)) {
+      if (a.shape() == b.shape()) {
+        for (int i = 0; i < n; i++) {
+          if (!equals(a.getAt(i), b.getAt(i))) {
+            return false;
+          }
+        }
+        return true;
+      }
+      pl.matsuo.elm.runtime.ElmRecord.Shape bs = b.shape();
+      for (int i = 0; i < n; i++) {
+        int slot = bs.slotOf(a.fieldNameAt(i));
+        if (slot < 0 || !equals(a.getAt(i), b.getAt(slot))) {
           return false;
         }
       }
@@ -212,10 +221,11 @@ public final class Operators {
     }
     if (l instanceof pl.matsuo.elm.runtime.ElmArray a
         && r instanceof pl.matsuo.elm.runtime.ElmArray b) {
-      if (a.items().length != b.items().length) {
+      int n = a.length();
+      if (n != b.length()) {
         return false;
       }
-      for (int i = 0; i < a.items().length; i++) {
+      for (int i = 0; i < n; i++) {
         if (!equals(a.get(i), b.get(i))) {
           return false;
         }

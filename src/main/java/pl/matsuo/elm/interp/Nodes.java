@@ -171,6 +171,13 @@ public final class Nodes {
     @Override
     @ExplodeLoop
     public Object execute(Scope scope) {
+      if (items.length == 2) {
+        return ElmTuple.pair(items[0].execute(scope), items[1].execute(scope));
+      }
+      if (items.length == 3) {
+        return ElmTuple.triple(
+            items[0].execute(scope), items[1].execute(scope), items[2].execute(scope));
+      }
       Object[] values = new Object[items.length];
       for (int i = 0; i < items.length; i++) {
         values[i] = items[i].execute(scope);
@@ -180,22 +187,25 @@ public final class Nodes {
   }
 
   public static final class RecordLit extends ElmNode {
-    @CompilationFinal(dimensions = 1) private final String[] names;
+    private final ElmRecord.Shape shape;
+    @CompilationFinal(dimensions = 1) private final int[] slotOrder;
     @Children private final ElmNode[] values;
 
     public RecordLit(String[] names, ElmNode[] values) {
-      this.names = names;
+      ElmRecord.Layout layout = ElmRecord.Layout.forNames(names);
+      this.shape = layout.shape();
+      this.slotOrder = layout.slots();
       this.values = values;
     }
 
     @Override
     @ExplodeLoop
     public Object execute(Scope scope) {
-      LinkedHashMap<String, Object> fields = new LinkedHashMap<>(names.length * 2);
-      for (int i = 0; i < names.length; i++) {
-        fields.put(names[i], values[i].execute(scope));
+      Object[] slots = new Object[values.length];
+      for (int i = 0; i < values.length; i++) {
+        slots[slotOrder[i]] = values[i].execute(scope);
       }
-      return ElmRecord.fromOwned(fields);
+      return ElmRecord.of(shape, slots);
     }
   }
 
@@ -203,6 +213,9 @@ public final class Nodes {
     @Child private ElmNode base;
     @CompilationFinal(dimensions = 1) private final String[] names;
     @Children private final ElmNode[] values;
+    @CompilationFinal private ElmRecord.Shape cachedShape;
+    @CompilationFinal(dimensions = 1) private int[] cachedSlots;
+    @CompilationFinal private boolean megamorphic;
 
     public RecordUpdate(ElmNode base, String[] names, ElmNode[] values) {
       this.base = base;
@@ -216,6 +229,45 @@ public final class Nodes {
       Object b = base.execute(scope);
       if (!(b instanceof ElmRecord rec)) {
         throw nonRecordUpdate();
+      }
+      ElmRecord.Shape shape = rec.shape();
+      if (!megamorphic && shape == cachedShape) {
+        if (names.length == 1) {
+          return rec.withAt(cachedSlots[0], values[0].execute(scope));
+        }
+        Object[] evaluated = new Object[names.length];
+        for (int i = 0; i < names.length; i++) {
+          evaluated[i] = values[i].execute(scope);
+        }
+        return rec.withSlots(cachedSlots, evaluated);
+      }
+      return updateSlow(scope, rec, shape);
+    }
+
+    private Object updateSlow(Scope scope, ElmRecord rec, ElmRecord.Shape shape) {
+      if (!megamorphic) {
+        CompilerDirectives.transferToInterpreterAndInvalidate();
+        if (cachedShape == null) {
+          int[] slots = new int[names.length];
+          boolean allFound = true;
+          for (int i = 0; i < names.length; i++) {
+            slots[i] = shape.slotOf(names[i]);
+            if (slots[i] < 0) allFound = false;
+          }
+          if (allFound) {
+            cachedShape = shape;
+            cachedSlots = slots;
+            if (names.length == 1) {
+              return rec.withAt(slots[0], values[0].execute(scope));
+            }
+            Object[] evaluated = new Object[names.length];
+            for (int i = 0; i < names.length; i++) {
+              evaluated[i] = values[i].execute(scope);
+            }
+            return rec.withSlots(slots, evaluated);
+          }
+        }
+        megamorphic = true;
       }
       if (names.length == 1) {
         return rec.with(names[0], values[0].execute(scope));
@@ -236,10 +288,13 @@ public final class Nodes {
   public static final class Access extends ElmNode {
     @Child private ElmNode target;
     private final String field;
+    @CompilationFinal private ElmRecord.Shape cachedShape;
+    @CompilationFinal private int cachedSlot = -1;
+    @CompilationFinal private boolean megamorphic;
 
     public Access(ElmNode target, String field) {
       this.target = target;
-      this.field = field;
+      this.field = field.intern();
     }
 
     @Override
@@ -247,6 +302,26 @@ public final class Nodes {
       Object t = target.execute(scope);
       if (!(t instanceof ElmRecord rec)) {
         throw nonRecordAccess(field);
+      }
+      ElmRecord.Shape shape = rec.shape();
+      if (!megamorphic && shape == cachedShape) {
+        return rec.getAt(cachedSlot);
+      }
+      return accessSlow(rec, shape);
+    }
+
+    private Object accessSlow(ElmRecord rec, ElmRecord.Shape shape) {
+      if (!megamorphic) {
+        CompilerDirectives.transferToInterpreterAndInvalidate();
+        if (cachedShape == null) {
+          int slot = shape.slotOf(field);
+          if (slot >= 0) {
+            cachedShape = shape;
+            cachedSlot = slot;
+            return rec.getAt(slot);
+          }
+        }
+        megamorphic = true;
       }
       return rec.get(field);
     }
