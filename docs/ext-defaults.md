@@ -2,7 +2,7 @@
 
 > Requires `"extensions": ["generics"]` in `elm.json` or `--ext=generics`. See [Extensions Overview](extensions.md).
 
-`Default` synthesizes the standard empty/zero default value for any record — including deeply nested records — so you never have to hand-maintain 15-field `emptyStyle`, `emptyDraft`, or `zeroMetrics` literals every time a field is added.
+`Default` generates the standard empty or zero value for any record — including nested records — so you do not have to update 15-field `emptyStyle`, `emptyDraft`, or `zeroMetrics` literals every time you add a field.
 
 ---
 

@@ -51,9 +51,9 @@ When the flag is off, `derive` and `instance` remain ordinary lowercase identifi
 
 Everything in the extension is built on just **three small ideas**:
 
-1. **`#field`** — a typed, compile-time-checked handle to a record field (`{ name, get, set }`). Used for lens updates, JSON field customization, form configuration, and TEA slot selection.
-2. **`derive`** — asks the compiler to synthesize routine boilerplate for a record or custom type (for example `derive Json.Codec.CodecOf User` or `derive Enum.Enum Color`), returning an ordinary Elm value.
-3. **`Tea.Router`** — routes messages, updates, subscriptions, and views between parent and child components in The Elm Architecture using a single `instance Tea.Component Model` registration in each child.
+1. **`#field`** — a typed, compile-time-checked handle to a record field (`{ name, get, set }`). Use it to update fields, customize JSON keys, configure form controls, or select child components in TEA.
+2. **`derive`** — tells the compiler to generate routine boilerplate for a record or custom type (for example `derive Json.Codec.CodecOf User` or `derive Enum.Enum Color`), producing an ordinary Elm value.
+3. **`Tea.Router`** — routes messages, updates, subscriptions, and views between parent and child components in The Elm Architecture using a single `instance Tea.Component Model` block in each child.
 
 ---
 
@@ -115,14 +115,14 @@ mergeStyle =
 
 ## 5. How Derivation Works & Inspecting Plain Elm (`elm expand`)
 
-Generic derivation happens **completely at compile time** during type checking and elaboration:
+Generic derivation runs **completely at compile time**:
 
 1. Every `#field` expands to `{ name = "field", get = \r -> r.field, set = \v r -> { r | field = v } }`.
-2. Every `derive ...` expands to ordinary Elm function calls using the bundled standard library.
-3. Every `Tea.MsgOf Model` expands to a normal generated `type` union.
-4. Every backend (Truffle interpreter, bytecode VM, JavaScript, WebAssembly, TypeScript) receives **100% plain standard Elm AST** with zero runtime reflection overhead.
+2. Every `derive ...` expands to ordinary Elm function calls using the bundled library.
+3. Every `Tea.MsgOf Model` expands to a regular generated `type` union.
+4. Every backend (Truffle interpreter, bytecode VM, JavaScript, WebAssembly, TypeScript) receives **100% plain standard Elm** with zero runtime reflection overhead.
 
-You can inspect the exact plain Elm code generated for any module with `elm expand`:
+You can print the exact plain Elm code generated for any file with `elm expand`:
 
 ```bash
 elm expand --ext=generics src/UserCodec.elm

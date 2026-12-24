@@ -1,106 +1,76 @@
 # Examples
 
-This page tracks the examples this implementation targets. The compatibility goal is that every
-example on <https://elm-lang.org/examples> works across the applicable backends; beyond that
-catalogue, the project ships its own larger apps and command-line/server demos (listed at the
-bottom). Slugs are the path under `/examples/<slug>`. The "Needs" column tracks the runtime
-capability each example requires, which drives implementation order.
+This page lists the interactive examples and standalone apps included with `elm-lang`. Every example from [elm-lang.org/examples](https://elm-lang.org/examples) (plus Conway's Game of Life) compiles to JavaScript and runs live in the browser. Beyond those examples, the project also includes larger web apps, CLI scripts, and HTTP server demos.
 
-Status: ✅ = working & tested headlessly (interpreter/bytecode), ⏳ = not yet.
+Status: ✅ = working and tested across the JVM and browser backends.
 
-| # | Category | Title | Slug | Status | Needs |
-|---|----------|-------|------|--------|-------|
-| 1 | HTML | Hello | `hello` | ✅ | Html.text only (static) |
-| 2 | HTML | Groceries | `groceries` | ✅ | Html elements (static) |
-| 3 | HTML | Shapes | `shapes` | ✅ | Svg (static) |
-| 4 | User Input | Buttons | `buttons` | ✅ | Browser.sandbox, onClick, update |
-| 5 | User Input | Text Fields | `text-fields` | ✅ | Browser.sandbox, onInput, String fns |
-| 6 | User Input | Forms | `forms` | ✅ | Browser.sandbox, multiple fields, styles |
-| 7 | Random | Numbers | `numbers` | ✅ | Browser.element, Cmd, Random |
-| 8 | Random | Cards | `cards` | ✅ | Random, custom types |
-| 9 | Random | Positions | `positions` | ✅ | Random.map2, Svg |
-| 10 | HTTP | Book | `book` | ✅ | Browser.element, Http.get, text (stubbed response) |
-| 11 | HTTP | Quotes | `quotes` | ✅ | Http, Json.Decode (map4/field/int/string) |
-| 12 | Time | Time | `time` | ✅ | Browser.element, Time, subscriptions, Task |
-| 13 | Time | Clock | `clock` | ✅ | Time, Svg, subscriptions |
-| 14 | Files | Upload | `upload` | ✅ | File input + decoder; driven with stub files |
-| 15 | Files | Drag-and-Drop | `drag-and-drop` | ✅ | File.Select + hover state; stub files |
-| 16 | Files | Image Previews | `image-previews` | ✅ | File.toUrl + Task.sequence → data URLs |
-| 17 | WebGL | Triangle | `triangle` | ✅* | runs; builds mesh/matrices, emits `<canvas>` |
-| 18 | WebGL | Cube | `cube` | ✅* | webgl, Mat4 transforms |
-| 19 | WebGL | Crate | `crate` | ✅* | webgl + stub texture (Task.attempt) |
-| 20 | WebGL | Thwomp | `thwomp` | ✅* | webgl, two textures, viewport |
-| 21 | WebGL | First Person | `first-person` | ✅* | webgl, keyboard, toHtmlWith |
-| 22 | Playground | Picture | `picture` | ✅ | real evancz/elm-playground loaded via module system, rendered to SVG |
-| 23 | Playground | Animation | `animation` | ✅ | elm-playground; renders initial frame (octagons + bar) |
-| 24 | Playground | Mouse | `mouse` | ✅ | elm-playground game; initial frame |
-| 25 | Playground | Keyboard | `keyboard` | ✅ | elm-playground game; initial frame |
-| 26 | Playground | Turtle | `turtle` | ✅ | elm-playground game + image |
-| 27 | Playground | Mario | `mario` | ✅ | elm-playground game + sprite image |
+| # | Category | Title | Slug | Status | Features Exercised |
+|---|----------|-------|------|--------|--------------------|
+| 1 | HTML | Hello | `Hello` | ✅ | Static `Html.text` |
+| 2 | HTML | Groceries | `Groceries` | ✅ | Static HTML lists and elements |
+| 3 | HTML | Shapes | `Shapes` | ✅ | Static SVG shapes |
+| 4 | User Input | Buttons | `Buttons` | ✅ | `Browser.sandbox`, `onClick`, `update` |
+| 5 | User Input | Text Fields | `TextFields` | ✅ | `Browser.sandbox`, `onInput`, `String` |
+| 6 | User Input | Forms | `Forms` | ✅ | Multiple inputs, validation, inline styles |
+| 7 | Random | Numbers | `Numbers` | ✅ | `Browser.element`, `Cmd`, `Random` |
+| 8 | Random | Cards | `Cards` | ✅ | `Random`, custom types |
+| 9 | Random | Positions | `Positions` | ✅ | `Random.map2`, SVG |
+| 10 | HTTP | Book | `Book` | ✅ | `Browser.element`, `Http.get`, plain text |
+| 11 | HTTP | Quotes | `Quotes` | ✅ | `Http`, `Json.Decode` |
+| 12 | Time | Time | `Time` | ✅ | `Time`, subscriptions, `Task` |
+| 13 | Time | Clock | `Clock` | ✅ | `Time`, SVG clock face, subscriptions |
+| 14 | Files | Upload | `Upload` | ✅ | File picker and JSON decoder |
+| 15 | Files | Drag and Drop | `DragAndDrop` | ✅ | `File.Select` and drag hover state |
+| 16 | Files | Image Previews | `ImagePreviews` | ✅ | `File.toUrl`, `Task.sequence`, data URLs |
+| 17 | WebGL | Triangle | `Triangle` | ✅ | WebGL shaders, mesh, `<canvas>` |
+| 18 | WebGL | Cube | `Cube` | ✅ | WebGL 3D cube and `Mat4` transforms |
+| 19 | WebGL | Crate | `Crate` | ✅ | WebGL texture loading (`Task.attempt`) |
+| 20 | WebGL | Thwomp | `Thwomp` | ✅ | WebGL, two textures, viewport sizing |
+| 21 | WebGL | First Person | `FirstPerson` | ✅ | WebGL, keyboard input, `toHtmlWith` |
+| 22 | Playground | Picture | `Picture` | ✅ | `evancz/elm-playground` SVG picture |
+| 23 | Playground | Animation | `Animation` | ✅ | `elm-playground` frame animation |
+| 24 | Playground | Mouse | `Mouse` | ✅ | `elm-playground` mouse tracking |
+| 25 | Playground | Keyboard | `Keyboard` | ✅ | `elm-playground` keyboard input |
+| 26 | Playground | Turtle | `Turtle` | ✅ | `elm-playground` sprite movement |
+| 27 | Playground | Mario | `Mario` | ✅ | `elm-playground` platformer physics |
+| 28 | Playground | Game of Life | `Life` | ✅ | Interactive cellular automaton grid |
 
-`✅*` = the program runs and produces the scene (meshes, matrices, entities) and a `<canvas>`
-element, verified headlessly. Actual rasterized pixels require a real GPU/WebGL context, which a
-headless JVM cannot provide.
+## Live Gallery
 
-## Gallery (compiled JavaScript)
+The [Gallery](index.html) shows all 28 examples compiled to JavaScript and running live in your browser, with each page displaying the live demo alongside its highlighted Elm source code.
 
-The static gallery at <https://tunguski.github.io/elm-lang/> presents the **JS-compiled** output of
-each example, generated by `SiteGenerator` and published by the Pages workflow. 20 of the 27 run as
-live compiled JavaScript in the browser; the multi-module Playground games (22–27) and the
-keyboard-driven First Person (21) currently fall back to an interpreter-rendered initial frame.
+## Larger Showcase Apps
 
-## Beyond the catalogue
+The site also includes larger multi-module Elm apps that run entirely in the browser with no backend server required:
 
-The gallery also showcases larger, hand-written apps that exercise the backends end to end:
+- **[TodoMVC](todomvc.html)** — the classic todo app built with The Elm Architecture.
+- **[RTS Mini](rts.html)** — a real-time strategy mini game ([github.com/tunguski/elm-rts](https://github.com/tunguski/elm-rts)). Build structures, train workers, gather resources with pathfinding around obstacles, and explore the map to win.
+- **[Elm-in-Elm Editor](editor.html)** — a multi-file Elm playground with syntax highlighting, live preview, and a time-travel debugger ([github.com/tunguski/elm-editor](https://github.com/tunguski/elm-editor)).
+- **[JS vs WASM](backends.html)** and **[Playground](playground.html)** — live browser comparisons running the same Elm code compiled to both JavaScript and WebAssembly.
 
-- **[RTS Mini](https://tunguski.github.io/elm-lang/rts.html)** — a small but functional real-time
-  strategy game (its own project+repo: [github.com/tunguski/elm-rts](https://github.com/tunguski/elm-rts),
-  checked out under `projects/elm-rts`): build buildings, train units, gather resources
-  (a worker walks a BFS path around water/rock to a mine, hauls loads back to base and deposits them)
-  and uncover the whole map to win. It's cleanly split into `RTS.Model` / `RTS.Logic` / `RTS.View` /
-  `RTS.Main`, with an optional `RTS.Backend` HTTP handler that shares the model. The page is the
-  **JS-compiled** game running **entirely in your browser — no server needed**.
-- **[TodoMVC](https://tunguski.github.io/elm-lang/todomvc.html)** — the flagship TEA app.
-- **[Elm-in-Elm editor](https://tunguski.github.io/elm-lang/editor.html)** — an Elm interpreter
-  written in Elm, with live evaluation and syntax highlighting. Its own project+repo
-  ([github.com/tunguski/elm-editor](https://github.com/tunguski/elm-editor), checked out under
-  `projects/elm-editor`); the gallery builds it from there when present.
+## Execution Backends
 
-## Backends
+`elm-lang` runs Elm code on five backends (see [Backends](backends.md) and [TypeScript Backend](ts-backend.md)):
 
-1. **JIT interpreter** — Truffle language (`TruffleLanguage`, self-specializing AST nodes).
-   On GraalVM the Graal compiler partial-evaluates hot nodes, giving a real JIT.
-2. **Compiler to JavaScript** — textual JS codegen plus a small kernel runtime, mirroring
-   the approach of the official Elm compiler. This is the path that can realistically run
-   the browser/WebGL/Playground examples.
-3. **Compiler to bytecode** — Truffle Bytecode DSL interpreter (GraalVM bytecode generator).
+1. **Truffle JIT interpreter** — fast AST interpreter on GraalVM with native JIT compilation for hot code.
+2. **Bytecode VM** — portable pure-Java stack VM that runs `.elmbc` files without GraalVM.
+3. **JavaScript compiler** — emits standalone JavaScript or HTML pages for browsers and Node.js.
+4. **WebAssembly compiler** — emits linear-memory `.wasm` or WasmGC binaries.
+5. **TypeScript compiler** — emits typed TypeScript modules with React, Angular, and Mithril scaffolds.
 
-## Notes on feasibility
+## Command-Line & Server Demos
 
-- Examples 1–16 are achievable headless: pure rendering and The Elm Architecture (TEA)
-  with Cmd/Sub/Http/Time/File effects, verified by driving update/view and inspecting the
-  resulting virtual DOM (interpreter/bytecode) or generated JS run under Node with a DOM shim.
-- Examples 17–21 (WebGL) and 22–27 (Playground) depend on external Elm packages
-  (`elm-explorations/webgl`, `evancz/elm-playground`) and a real rendering surface; these are
-  tackled last and primarily via the JS backend.
+`elm-lang` also runs Elm outside the browser. These bundled demos show scripts and HTTP servers:
 
-## Beyond elm-lang.org
-
-The browser examples above are the compatibility target, but this implementation also runs Elm
-*outside* the browser. These bundled demos exercise the non-browser backends and have their own
-guides:
-
-| Demo | Run with | Demonstrates | Guide |
+| Demo | Run with | What it does | Guide |
 |------|----------|--------------|-------|
-| `WordCount` | `elm script WordCount <files…>` | A `wc`-style CLI script (stdin/files/args/exit code). | [scripting.md](scripting.md) |
-| `FolderReport` | `elm script FolderReport <dir>` | Recursively walks a directory and summarises it (counts, total size, largest files, by extension) using the structured `Bash`/`Posix` `find`. | [scripting.md](scripting.md) |
-| `BigFiles` | `elm script BigFiles [threshold] [dir]` | Lists files over a line threshold (default 1000), largest first — `find` + `wc` over a directory. | [scripting.md](scripting.md) |
-| `AwkSum` | `elm script AwkSum <col> <file>` | Composes an `awk` program with the `Awk` builder (sum a column). | [scripting.md](scripting.md) |
-| `CsvReport` | `elm script CsvReport <file.csv>` | Parses CSV with the `Csv` library and renders it to an HTML table via `Site`. | [scripting.md](scripting.md) |
-| `M4Expand` | `elm script M4Expand <name>` | Generates an `m4` macro program with the `M4` builder. | [scripting.md](scripting.md) |
-| `SimpleServerShowcase` | `elm server SimpleServerShowcase` | A stateless HTTP app: routing on path/query, `text`/`html`/`json`. | [server.md](server.md) |
-| `LiveDashboard` | `elm server LiveDashboard` | A stateful server: in-memory time series, a timer-driven random walk, and a self-updating SVG chart polled by the client. | [server.md](server.md) |
-| editor | open `editor.html` in the gallery | An in-browser, multi-file Elm playground with a from-scratch Elm interpreter and a time-travel debugger. | — |
+| `WordCount` | `elm script WordCount <files…>` | Counts lines, words, and characters like `wc`. | [scripting.md](scripting.md) |
+| `FolderReport` | `elm script FolderReport <dir>` | Walks a folder and prints file counts, total size, largest files, and counts by extension. | [scripting.md](scripting.md) |
+| `BigFiles` | `elm script BigFiles [threshold] [dir]` | Lists files longer than a line threshold (default 1000), largest first. | [scripting.md](scripting.md) |
+| `AwkSum` | `elm script AwkSum <col> <file>` | Builds an `awk` command to sum a column using the `Awk` library. | [scripting.md](scripting.md) |
+| `CsvReport` | `elm script CsvReport <file.csv>` | Parses a CSV file and turns it into an HTML table page. | [scripting.md](scripting.md) |
+| `M4Expand` | `elm script M4Expand <name>` | Generates an `m4` macro file using the `M4` builder. | [scripting.md](scripting.md) |
+| `SimpleServerShowcase` | `elm server SimpleServerShowcase` | Stateless HTTP server with path routing and query parameters. | [server.md](server.md) |
+| `LiveDashboard` | `elm server LiveDashboard` | Stateful HTTP server with a live timer-driven time series and auto-updating SVG chart. | [server.md](server.md) |
 
-A bundled demo name (e.g. `WordCount`, `LiveDashboard`) resolves to the shipped resource; you can
-also pass a path to your own `.elm` file.
+Passing a bundled demo name (such as `WordCount` or `LiveDashboard`) loads the built-in script directly. You can also pass a path to any `.elm` file of your own.

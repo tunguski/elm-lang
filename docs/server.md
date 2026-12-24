@@ -1,11 +1,9 @@
 # Server-side Elm
 
-`elm server <file.elm> [--port N] [--static DIR]` runs an Elm file as an HTTP server on the JIT
-interpreter. There are two shapes of server:
+`elm server <file.elm> [--port N] [--static DIR]` runs an Elm module as an HTTP server on the JVM interpreter. You can write two kinds of servers:
 
-- **Stateless** — expose `handle : Request -> Response`, a pure function from request to response.
-- **Stateful** — expose `main : Program model`, a small record bundling an in-memory model, a
-  request handler, and a background "tick" that mutates the model on a timer.
+- **Stateless** — expose `handle : Request -> Response`, a pure function from each incoming request to a response.
+- **Stateful** — expose `main : Program model`, a record combining an in-memory model, a request handler, and an optional timer tick that updates the model in the background.
 
 Both use the bundled [`Server`](../src/main/elm/lib/Server.elm) module.
 
@@ -80,21 +78,17 @@ type alias Program model =
     }
 ```
 
-Model access is serialized, so `onRequest` and `onTick` never interleave. The bundled
-[`LiveDashboard.elm`](../src/main/elm/servers/LiveDashboard.elm) is a complete example: an
-in-memory time series advanced by a seeded random walk on every tick, with the server itself serving
+Updates to the model run one at a time, so `onRequest` and `onTick` never race each other. The bundled [`LiveDashboard.elm`](../src/main/elm/servers/LiveDashboard.elm) shows a full stateful server: it keeps a time series in memory, adds a new random-walk point on every tick, and serves:
 
-- `/` — an HTML page with a little Elm-rendered shell,
-- `/style.css` and `/app.js` — the page's CSS and a vanilla-JS poller that redraws an SVG chart,
-- `/api/series` — the current series as JSON, polled by the client every second.
+- `/` — an HTML page with an Elm-rendered layout,
+- `/style.css` and `/app.js` — the stylesheet and a small script that polls and redraws an SVG chart,
+- `/api/series` — the latest data points as JSON.
 
 ```sh
 elm server LiveDashboard --port 8080
-# open http://localhost:8080 — the chart updates on its own as the server ticks
+# open http://localhost:8080 — the chart updates automatically as the server ticks
 ```
 
 ## Serving static files
 
-Pass `--static DIR` to serve text assets (HTML/CSS/JS/JSON/SVG) from a directory *before* the
-handler runs; path traversal outside the directory is refused. This lets a single command serve a
-built front-end plus a dynamic API from the same Elm app.
+Pass `--static DIR` to serve static files (HTML, CSS, JS, JSON, SVG) from a folder *before* calling your Elm handler. Requests that try to escape the folder (`..`) are rejected. This lets one command serve both a compiled frontend and a dynamic API.

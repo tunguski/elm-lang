@@ -1,12 +1,8 @@
 # Language coverage
 
-What of Elm this implementation understands — the surface language, the standard library, and where
-the support lives. The [README](../README.md#language-coverage) has the at-a-glance table; this page
-is the detailed reference. For *which backend* runs each construct see
-[the backends guide](backends.md); for the bundled non-core libraries see
-[the libraries reference](libraries.md).
+This page lists the Elm language features and standard library modules supported by `elm-lang`. For backend-specific details see [Backends](backends.md), and for extra bundled modules see [Bundled Libraries](libraries.md).
 
-Legend: ✅ supported · ⚠️ partial (notes) · ❌ not implemented.
+Legend: ✅ supported · ⚠️ partial (see notes) · ❌ not implemented.
 
 ## Surface language
 
@@ -45,8 +41,8 @@ directions.
 | `Char` | ✅ | `toCode`/`fromCode`, case, `isDigit`/`isAlpha`/…, plus `isSpace`/`isPunctuation`/`isControl` |
 | `Maybe`, `Result` | ✅ | map/andThen/withDefault, `map2…` |
 | `Tuple` | ✅ | |
-| `Dict`, `Set` | ✅ | |
-| `Array` | ✅ | list-backed |
+| `Dict`, `Set` | ✅ | persistent balanced AVL trees |
+| `Array` | ✅ | persistent 32-way branching trie |
 | `Json.Decode` / `Json.Encode` | ✅ | decoders run against a real JSON parser |
 | `Random`, `Time`, `Task`, `Process` | ✅ | deterministic under the headless driver |
 | `Http` | ✅ | `get`/`post`/`request`, `header`, `emptyBody`/`stringBody`/`jsonBody`, `expectString`/`expectJson`/`expectWhatever`, the `Error` constructors |

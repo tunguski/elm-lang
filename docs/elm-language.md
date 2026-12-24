@@ -1,14 +1,14 @@
 # Elm Language & Toolchain Guide
 
-`elm-lang` is a complete, from-scratch implementation of **standard Elm 0.19.1** written in Java on GraalVM. Out of the box, with no flags enabled, it compiles and runs standard Elm code across five execution backends (Truffle JIT interpreter, bytecode VM, JavaScript, WebAssembly, and TypeScript) and includes a full developer toolchain.
+`elm-lang` is a complete implementation of **standard Elm 0.19.1** written from scratch in Java on GraalVM. With no extra flags, it compiles and runs standard Elm code on five backends (Truffle JIT interpreter, bytecode VM, JavaScript, WebAssembly, and TypeScript) and includes a full developer toolchain.
 
-> Looking for the opt-in language extensions (`#field`, `derive`, `Tea.Router`, generic JSON, tree walking, and more)? See the [Extensions Overview](extensions.md).
+> Looking for opt-in extensions (`#field`, `derive`, `Tea.Router`, generic JSON, tree walking, and more)? See the [Extensions Overview](extensions.md).
 
 ---
 
 ## 1. Core Elm Syntax at a Glance
 
-Elm is a small, statically typed, pure functional language with Hindley-Milner type inference, immutable data, and no runtime `null` or `undefined` exceptions.
+Elm is a small, statically typed, pure functional language. Types are checked at compile time, data is immutable, and there is no `null` or `undefined` at runtime.
 
 ### Values, Functions, and Pipes
 
@@ -50,7 +50,7 @@ main =
 
 ### Records & Extensible Record Types
 
-Records are lightweight, structurally typed key-value bundles. Updating a record returns a new record without mutating the original.
+Records are named groups of fields, similar to objects in other languages. Updating a record always returns a new copy and leaves the original unchanged.
 
 ```elm
 type alias User =
@@ -72,7 +72,7 @@ deactivate user =
     { user | active = False }
 
 
--- Extensible (row-polymorphic) functions accept any record with a `name : String` field:
+-- Extensible functions accept any record that has a `name : String` field:
 displayName : { r | name : String } -> String
 displayName entity =
     String.toUpper entity.name
@@ -86,7 +86,7 @@ allNames users =
 
 ### Custom Types & Exhaustive Pattern Matching
 
-Custom types model domain states explicitly. The compiler checks every `case` expression for exhaustiveness so missing cases are caught at compile time.
+Custom types let you list every possible state your data can be in. The compiler checks every `case` expression and warns you if you forget to handle a branch.
 
 ```elm
 type LoadState a
@@ -138,13 +138,13 @@ describePoint ( x, y ) =
 
 ## 2. The Elm Architecture (TEA)
 
-Interactive web apps in Elm follow a single unidirectional loop:
+Interactive web apps in Elm follow one simple loop:
 
-1. **Model** — the complete state of your application.
-2. **Msg** — every event that can happen (clicks, input, HTTP responses, timers).
-3. **update** — a pure function `Msg -> Model -> ( Model, Cmd Msg )`.
-4. **view** — a pure function `Model -> Html Msg`.
-5. **subscriptions** — external event streams `Model -> Sub Msg`.
+1. **Model** — all the state in your app.
+2. **Msg** — every event that can happen (clicks, text input, HTTP replies, timers).
+3. **update** — a function `Msg -> Model -> ( Model, Cmd Msg )` that computes the next state.
+4. **view** — a function `Model -> Html Msg` that turns the state into HTML.
+5. **subscriptions** — external events `Model -> Sub Msg`, such as timers or key presses.
 
 ```elm
 module Counter exposing (main)
@@ -314,11 +314,11 @@ elm vendor
 
 ---
 
-## 5. Quality-of-Life Supersets & Opt-In Extensions
+## 5. Convenience Features & Opt-In Extensions
 
-Even without `--ext=generics`, this compiler supports a few harmless convenience supersets (like `type` / `type alias` inside `let`, qualified record-update bases such as `{ Chart.defaults | width = 800 }`, and `Char.isSpace`).
+Even without `--ext=generics`, this compiler supports a few small conveniences that stay compatible with standard Elm: `type` and `type alias` inside `let`, qualified record updates like `{ Chart.defaults | width = 800 }`, and `Char.isSpace`.
 
-When you want **zero-boilerplate JSON codecs, typed `#field` lenses, automatic TEA component routing, enum lookup tables, record defaults/merging/averaging, recursive tree walking, SQL row decoders, HTML forms, or generic fuzzers**, opt in to the `generics` extension:
+When you want **automatic JSON codecs, typed `#field` lenses, TEA component routing, enum tables, record defaults, merging, tree walking, SQL row decoders, HTML forms, or generic test fuzzers**, turn on the `generics` extension:
 
-- Read the [Extensions Overview](extensions.md) to get started in 2 minutes.
-- Browse any extension guide in the **Extensions** section of the sidebar for full options and examples.
+- Read the [Extensions Overview](extensions.md) to get started in two minutes.
+- Open any page under **Extensions** in the sidebar for every option and worked examples.

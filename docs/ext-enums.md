@@ -2,14 +2,14 @@
 
 > Requires `"extensions": ["generics"]` in `elm.json` or `--ext=generics`. See [Extensions Overview](extensions.md).
 
-The `Enum` module covers three related everyday patterns:
-1. **`Enum.Enum a`** — list, stringify, parse, index, and cycle through **nullary** custom types (custom types whose constructors carry no arguments).
-2. **`Enum.Table a v`** — total, `O(1)` `Array`-backed lookup tables keyed by an `Enum` (replacing multiple parallel `case` functions).
-3. **`Enum.TagName a`** — extract constructor names and declaration indices from **any** custom type, even variants carrying arbitrary payloads, functions, or `Html`.
+The `Enum` module covers three common patterns:
+1. **`Enum.Enum a`** — list, print, parse, index, and cycle through **simple enum types** (custom types whose constructors take no arguments).
+2. **`Enum.Table a v`** — fast `O(1)` lookup tables keyed by an `Enum`, replacing several parallel `case` functions.
+3. **`Enum.TagName a`** — get constructor names and indices from **any** custom type, even when variants carry records, functions, or `Html`.
 
 ---
 
-## 1. `Enum.Enum` (Nullary Custom Types)
+## 1. `Enum.Enum` (Simple Custom Types Without Arguments)
 
 ```elm
 import Enum

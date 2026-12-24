@@ -1,9 +1,6 @@
 # Bundled libraries
 
-Beyond the standard library, the toolchain ships a set of Elm modules in
-[`src/main/elm/lib/`](../src/main/elm/lib/). They are available to `elm script`,
-`elm server`, `elm build` and the test runner without an install, and any project can `import` them.
-This page is the index and quick reference; several have a deeper guide of their own.
+In addition to the standard library, `elm-lang` includes a set of ready-to-use Elm modules in [`src/main/elm/lib/`](../src/main/elm/lib/). You can `import` them directly in scripts (`elm script`), servers (`elm server`), builds (`elm build`), tests (`elm test`), and regular projects with nothing to install.
 
 | Library | Purpose | Deep guide |
 |---|---|---|
@@ -89,12 +86,7 @@ D.decode (D.unsignedInt16 BE) (E.encode (E.unsignedInt16 BE 258))  --> Just 258
 
 ## List.Extra
 
-The most-reached-for elm-community/list-extra helpers, in plain Elm: `last`/`init`, `getAt`/`setAt`/
-`updateAt`/`removeAt`, `find`/`findMap`/`findIndex`/`elemIndex`/`count`, `splitAt`/`takeWhile`/
-`dropWhile`/`span`/`groupsOf`, `group`/`groupWhile`, `unique`/`uniqueBy`, `foldl1`/`foldr1`/`scanl1`/
-`scanl`/`indexedFoldl`, `maximumBy`/`minimumBy`, `zip`/`zip3`/`unzip3`, `interweave`/`intercalate`/
-`transpose`/`cartesianProduct`, `isPrefixOf`/`isSuffixOf`/`stripPrefix`, `andMap`/`iterate`/`unfoldr`,
-`remove`/`swapAt`, `notMember`.
+Common list helpers modeled after `elm-community/list-extra`: `last`/`init`, `getAt`/`setAt`/`updateAt`/`removeAt`, `find`/`findMap`/`findIndex`/`elemIndex`/`count`, `splitAt`/`takeWhile`/`dropWhile`/`span`/`groupsOf`, `group`/`groupWhile`, `unique`/`uniqueBy`, `foldl1`/`foldr1`/`scanl1`/`scanl`/`indexedFoldl`, `maximumBy`/`minimumBy`, `zip`/`zip3`/`unzip3`, `interweave`/`intercalate`/`transpose`/`cartesianProduct`, `isPrefixOf`/`isSuffixOf`/`stripPrefix`, `andMap`/`iterate`/`unfoldr`, `remove`/`swapAt`, and `notMember`.
 
 ```elm
 import List.Extra as LE
@@ -103,8 +95,7 @@ LE.groupsOf 2 [ 1, 2, 3, 4, 5 ]  --> [ [ 1, 2 ], [ 3, 4 ], [ 5 ] ]
 
 ## Maybe.Extra
 
-The most-reached-for elm-community/maybe-extra helpers, in plain Elm: `isJust`/`isNothing`, `join`,
-`or`/`orElse`/`oneOf`, `values`/`combine`/`traverse`, `filter`, `unwrap`, `toList`.
+Helpers for working with `Maybe` values: `isJust`/`isNothing`, `join`, `or`/`orElse`/`oneOf`, `values`/`combine`/`traverse`, `filter`, `unwrap`, and `toList`.
 
 ```elm
 import Maybe.Extra as ME
@@ -114,8 +105,7 @@ ME.combine [ Just 1, Just 2 ]           --> Just [ 1, 2 ]
 
 ## Result.Extra
 
-The most-reached-for elm-community/result-extra helpers, in plain Elm: `isOk`/`isErr`, `combine`,
-`partition`, `mapBoth`, `merge`, `or`/`orElse`, `unwrap`, `extract`.
+Helpers for working with `Result` values: `isOk`/`isErr`, `combine`, `partition`, `mapBoth`, `merge`, `or`/`orElse`, `unwrap`, and `extract`.
 
 ```elm
 import Result.Extra as RE
@@ -125,9 +115,7 @@ RE.merge (Ok 3)             --> 3
 
 ## String.Extra
 
-The most-reached-for elm-community/string-extra helpers, in plain Elm: `toSentenceCase`/
-`decapitalize`/`toTitleCase`, `isBlank`/`nonEmpty`/`nonBlank`, `clean`, `countOccurrences`,
-`surround`/`unsurround`, `ellipsis`, `insertAt`.
+Helpers for common text cleanup and formatting: `toSentenceCase`/`decapitalize`/`toTitleCase`, `isBlank`/`nonEmpty`/`nonBlank`, `clean`, `countOccurrences`, `surround`/`unsurround`, `ellipsis`, and `insertAt`.
 
 ```elm
 import String.Extra as SE
@@ -137,8 +125,7 @@ SE.ellipsis 8 "a long string" --> "a lon..."
 
 ## Dict.Extra
 
-The most-reached-for elm-community/dict-extra helpers, in plain Elm: `groupBy`, `fromListBy`,
-`frequencies`, `mapKeys`, `filterMap`, `removeWhen`, `any`, `find`.
+Helpers for grouping and transforming dictionaries: `groupBy`, `fromListBy`, `frequencies`, `mapKeys`, `filterMap`, `removeWhen`, `any`, and `find`.
 
 ```elm
 import Dict.Extra as DE
@@ -147,8 +134,7 @@ DE.frequencies [ "a", "b", "a" ] |> Dict.toList   --> [ ( "a", 2 ), ( "b", 1 ) ]
 
 ## Set.Extra
 
-The most-reached-for elm-community/set-extra helpers, in plain Elm: `toggle`, `concatMap`,
-`filterMap`, `areDisjoint`, `symmetricDifference`.
+Extra set operations: `toggle`, `concatMap`, `filterMap`, `areDisjoint`, and `symmetricDifference`.
 
 ```elm
 import Set.Extra as SE
@@ -157,8 +143,7 @@ SE.toggle 2 (Set.fromList [ 1, 2, 3 ]) |> Set.toList   --> [ 1, 3 ]
 
 ## Tuple.Extra
 
-The most-reached-for elm-community/tuple-extra helpers, in plain Elm: `apply`, `swap`,
-`sequenceMaybe`, `sequenceFirstMaybe`, `sequenceSecondMaybe`.
+Helpers for working with pairs: `apply`, `swap`, `sequenceMaybe`, `sequenceFirstMaybe`, and `sequenceSecondMaybe`.
 
 ```elm
 import Tuple.Extra as TE
@@ -168,8 +153,7 @@ TE.sequenceMaybe ( Just 1, Just 2 )   --> Just ( 1, 2 )
 
 ## Json.Decode.Extra
 
-The most-reached-for elm-community/json-extra helpers, in plain Elm: `andMap` (the pipeline
-applicative), `withDefault`, `optionalField`, `fromMaybe`, `fromResult`, `parseInt`, `parseFloat`.
+Pipeline-style decoder helpers: `andMap`, `withDefault`, `optionalField`, `fromMaybe`, `fromResult`, `parseInt`, and `parseFloat`.
 
 ```elm
 import Json.Decode as Decode

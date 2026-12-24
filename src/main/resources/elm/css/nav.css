@@ -1,148 +1,557 @@
-/* The unified left sidebar shared by every sub-page (example wrappers, docs, backends, playground,
-   and the full-page app demos). Linked alongside each page's own stylesheet; the markup is the
-   `nav.html` fragment the generator writes once, so the navigation is identical everywhere. */
-body {
-  /* The compiled app demos (todomvc/rts) have no base stylesheet, so kill the default 8px body
-     margin that otherwise frames the whole layout in a stray white border. */
-  margin: 0;
+/* Unified layout, design tokens, collapsible sidebar, and shared light/dark theme for every page
+   (gallery index, example wrappers, docs, backends, playground, and full-page app demos).
+   Linked last on every page so tokens and dark-theme rules win consistently everywhere. */
+:root {
+  --accent: #2f89c5;
+  --accent-bright: #5fabdc;
+  --accent-soft: rgba(47, 137, 197, 0.10);
+  --bg: #ffffff;
+  --bg-subtle: #f8fafc;
+  --surface: #ffffff;
+  --surface-subtle: #f1f5f9;
+  --ink: #1e293b;
+  --ink-strong: #0f172a;
+  --ink-muted: #526274;
+  --border: #e2e8f0;
+  --code-bg: #f1f5f9;
+  --pre-bg: #0f1720;
+  --sidebar-bg: #0f1720;
+  --sidebar-hover: #182430;
+  --sidebar-border: #1b2733;
+  --sidebar-ink: #b8c7d6;
+  --sidebar-muted: #768899;
+  --radius: 10px;
 }
+
+html {
+  scroll-behavior: smooth;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+}
+
 .layout {
   display: flex;
   align-items: stretch;
   min-height: 100vh;
 }
+
+/* ---- Shared left sidebar --------------------------------------------------------------------- */
 .sidebar {
-  flex: 0 0 240px;
-  width: 240px;
-  background: #0f1720;
-  color: #aebfcf;
-  /* Own font so the menu is sans-serif even on pages with no base stylesheet (the app demos, which
-     would otherwise inherit the browser's serif default). */
+  flex: 0 0 250px;
+  width: 250px;
+  background: var(--sidebar-bg);
+  color: var(--sidebar-ink);
   font-family: system-ui, -apple-system, Segoe UI, sans-serif;
-  padding: 22px 0 32px;
+  padding: 20px 0 32px;
   position: sticky;
   top: 0;
   align-self: flex-start;
   height: 100vh;
   overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #2b3c4e transparent;
+  border-right: 1px solid var(--sidebar-border);
 }
+
+.sidebar-head {
+  padding: 0 20px 14px;
+}
+
 .sidebar .brand {
-  display: block;
-  padding: 0 22px 4px;
+  display: inline-block;
   color: #fff;
   font-weight: 700;
-  font-size: 1.15rem;
+  font-size: 1.18rem;
   letter-spacing: .2px;
   text-decoration: none;
 }
+
+.sidebar .brand:hover {
+  color: var(--accent-bright);
+}
+
 .sidebar .tagline {
   display: block;
-  padding: 0 22px 16px;
-  color: #6b7c8d;
-  font-size: .74rem;
+  margin-top: 3px;
+  color: var(--sidebar-muted);
+  font-size: .75rem;
 }
+
 .sidebar .group {
-  padding: 10px 0;
-  border-top: 1px solid #1b2733;
+  border-top: 1px solid var(--sidebar-border);
+  padding: 6px 0;
 }
-.sidebar .label {
-  display: block;
-  padding: 2px 22px 6px;
-  color: #6b7c8d;
-  font-size: .68rem;
+
+.sidebar .group-footer {
+  padding: 10px 0 0;
+}
+
+/* Native <details>/<summary> section toggles */
+.sidebar summary.label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 20px;
+  color: var(--sidebar-muted);
+  font-size: .7rem;
+  font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: .8px;
+  letter-spacing: .08em;
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+  transition: color .15s, background .15s;
 }
+
+.sidebar summary.label::-webkit-details-marker {
+  display: none;
+}
+
+.sidebar summary.label::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-right: 1.8px solid currentColor;
+  border-bottom: 1.8px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform .16s ease;
+  margin-right: 2px;
+  opacity: .75;
+}
+
+.sidebar details.group[open] > summary.label::after {
+  transform: rotate(45deg);
+}
+
+.sidebar summary.label:hover {
+  color: #e6edf3;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.sidebar summary.label:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: -2px;
+}
+
+.sidebar .group-links {
+  padding: 2px 0 4px;
+}
+
 .sidebar a:not(.brand) {
   display: block;
-  padding: 7px 22px;
-  color: #aebfcf;
+  padding: 6px 20px;
+  color: var(--sidebar-ink);
   text-decoration: none;
-  font-size: .9rem;
+  font-size: .88rem;
+  line-height: 1.35;
   border-left: 3px solid transparent;
+  transition: background .12s, color .12s;
 }
+
 .sidebar a:not(.brand):hover {
-  background: #182430;
+  background: var(--sidebar-hover);
   color: #fff;
 }
+
 .sidebar a.active {
-  background: #182430;
+  background: var(--sidebar-hover);
   color: #fff;
-  border-left-color: var(--accent, #5fabdc);
+  border-left-color: var(--accent-bright);
   font-weight: 600;
 }
-/* The page's own <main> sits to the right of the sidebar and fills the rest. */
+
+/* Content column to the right of the sidebar */
 .layout > main,
 .layout > .content {
   flex: 1 1 auto;
   min-width: 0;
 }
+
+/* ---- Theme toggle button (mounted by theme.js) ----------------------------------------------- */
+#theme-toggle {
+  position: fixed;
+  top: 12px;
+  right: 14px;
+  z-index: 99999;
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 16px;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(15, 23, 32, 0.12);
+  transition: background .15s, border-color .15s, transform .15s;
+}
+
+#theme-toggle:hover {
+  border-color: var(--accent);
+  transform: scale(1.06);
+}
+
+#theme-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ---- Code block copy button (added by nav.js) ------------------------------------------------ */
+.code-wrap {
+  position: relative;
+  margin: 1em 0;
+}
+
+.code-wrap > pre {
+  margin: 0;
+}
+
+.copy-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(24, 36, 48, 0.85);
+  color: #cdd9e5;
+  font-family: system-ui, -apple-system, Segoe UI, sans-serif;
+  font-size: .74rem;
+  font-weight: 500;
+  cursor: pointer;
+  opacity: .72;
+  transition: opacity .15s, background .15s, color .15s, border-color .15s;
+}
+
+.code-wrap:hover .copy-btn,
+.copy-btn:focus-visible {
+  opacity: 1;
+}
+
+.copy-btn:hover {
+  background: #243547;
+  color: #fff;
+  border-color: var(--accent-bright);
+}
+
+.copy-btn.copied {
+  opacity: 1;
+  background: #1d4d2f;
+  color: #d8f5e0;
+  border-color: #3fae5a;
+}
+
+/* ---- Auto Table of Contents + heading anchors + Prev/Next (docs pages) ----------------------- */
+.toc {
+  margin: 18px 0 26px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-subtle);
+}
+
+.toc summary {
+  padding: 10px 16px;
+  font-size: .82rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+  color: var(--ink-muted);
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.toc summary::-webkit-details-marker {
+  display: none;
+}
+
+.toc summary::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-right: 1.8px solid currentColor;
+  border-bottom: 1.8px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform .16s ease;
+}
+
+.toc[open] > summary::after {
+  transform: rotate(45deg);
+}
+
+.toc ul {
+  list-style: none;
+  margin: 0;
+  padding: 4px 16px 14px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 5px 16px;
+}
+
+.toc li {
+  margin: 0;
+}
+
+.toc a {
+  font-size: .88rem;
+  text-decoration: none;
+  color: var(--ink);
+  display: inline-block;
+  padding: 2px 0;
+}
+
+.toc a:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.heading-anchor {
+  margin-left: .4em;
+  color: var(--ink-muted);
+  text-decoration: none;
+  font-weight: 400;
+  opacity: 0;
+  transition: opacity .15s, color .15s;
+}
+
+h2:hover .heading-anchor,
+h3:hover .heading-anchor,
+.heading-anchor:focus-visible {
+  opacity: .85;
+}
+
+.heading-anchor:hover {
+  color: var(--accent);
+  opacity: 1;
+}
+
+.doc-pager {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 40px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.doc-pager a {
+  display: flex;
+  flex-direction: column;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  text-decoration: none;
+  color: var(--ink-strong);
+  background: var(--surface);
+  min-width: 170px;
+  max-width: 48%;
+  transition: border-color .15s, background .15s;
+}
+
+.doc-pager a:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.doc-pager .pager-next {
+  margin-left: auto;
+  text-align: right;
+}
+
+.doc-pager .pager-dir {
+  font-size: .74rem;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+  color: var(--ink-muted);
+}
+
+.doc-pager .pager-title {
+  font-size: .94rem;
+  font-weight: 600;
+  color: var(--accent);
+  margin-top: 2px;
+}
+
+/* ---- Responsive tables ----------------------------------------------------------------------- */
+.table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  margin: 1em 0;
+}
+
+.table-wrap > table {
+  margin: 0;
+}
+
+/* ---- Mobile layout (<= 760px): folded sidebar sections by default ---------------------------- */
 @media (max-width: 760px) {
   .layout {
     display: block;
   }
+
   .sidebar {
     position: static;
     width: auto;
     height: auto;
     flex: none;
-    padding-bottom: 12px;
+    padding: 14px 0 6px;
+    border-right: none;
+    border-bottom: 1px solid var(--sidebar-border);
+  }
+
+  .sidebar-head {
+    padding: 0 58px 10px 18px;
+  }
+
+  .sidebar .group {
+    padding: 0;
+  }
+
+  .sidebar summary.label {
+    padding: 12px 18px;
+    font-size: .76rem;
+    min-height: 44px;
+  }
+
+  .sidebar .group-links {
+    padding: 0 0 8px;
+  }
+
+  .sidebar a:not(.brand) {
+    padding: 9px 18px;
+    font-size: .92rem;
+  }
+
+  .sidebar .group-footer {
+    padding: 4px 0 6px;
+  }
+
+  #theme-toggle {
+    top: 10px;
+    right: 12px;
+    background: #182430;
+    border-color: #2b3c4e;
+    color: #e6edf3;
+  }
+
+  .toc ul {
+    grid-template-columns: 1fr;
+  }
+
+  .doc-pager a {
+    max-width: 100%;
+    flex: 1 1 100%;
   }
 }
 
-/* ---- Dark theme (toggled by theme.js via [data-theme=dark]) -------------------------------------
-   The sidebar is dark in both themes; these rules darken the page chrome (body, prose, code, tables)
-   on the wrapper/doc/backends/playground/app pages. The gallery index has its own dark rules in
-   styles.css. nav.css is linked last, so these win over the light page.css/docs.css defaults. */
+/* ---- Dark theme (toggled by theme.js via [data-theme=dark]) ---------------------------------- */
 [data-theme=dark] {
   color-scheme: dark;
+  --accent: #6cb8ea;
+  --accent-soft: rgba(108, 184, 234, 0.14);
+  --bg: #0f1720;
+  --bg-subtle: #0f1720;
+  --surface: #16202c;
+  --surface-subtle: #1b2736;
+  --ink: #cdd9e5;
+  --ink-strong: #f0f6fc;
+  --ink-muted: #8b9eb0;
+  --border: #253445;
+  --code-bg: #1b2736;
+  --pre-bg: #0a1017;
 }
+
 [data-theme=dark] body {
-  background: #0f1720;
-  color: #cdd9e5;
+  background: var(--bg);
+  color: var(--ink);
 }
+
 [data-theme=dark] main,
 [data-theme=dark] .content {
-  color: #cdd9e5;
+  color: var(--ink);
 }
+
 [data-theme=dark] h1,
 [data-theme=dark] h2,
 [data-theme=dark] h3,
 [data-theme=dark] h4,
 [data-theme=dark] hr {
-  color: #e6edf3;
-  border-color: #1b2733;
+  color: var(--ink-strong);
+  border-color: var(--border);
 }
+
 [data-theme=dark] a {
-  color: #7cc0ee;
+  color: var(--accent);
 }
+
+[data-theme=dark] .sidebar a:not(.brand) {
+  color: var(--sidebar-ink);
+}
+
+[data-theme=dark] .sidebar a.active,
+[data-theme=dark] .sidebar a:not(.brand):hover {
+  color: #fff;
+}
+
+[data-theme=dark] .sidebar .brand {
+  color: #fff;
+}
+
 [data-theme=dark] code {
-  background: #1b2535;
+  background: var(--code-bg);
   color: #e6edf3;
 }
+
 [data-theme=dark] pre {
-  background: #0b1118;
+  background: var(--pre-bg);
 }
+
+[data-theme=dark] pre code {
+  background: none;
+}
+
 [data-theme=dark] th {
-  background: #1b2535;
-  color: #cdd9e5;
+  background: var(--surface-subtle);
+  color: var(--ink-strong);
 }
+
 [data-theme=dark] th,
 [data-theme=dark] td {
-  border-color: #27384a;
+  border-color: var(--border);
 }
+
 [data-theme=dark] tr:nth-child(even) td {
-  background: #141e2a;
+  background: #131d28;
 }
+
 [data-theme=dark] blockquote {
   background: #13202c;
-  color: #cdd9e5;
+  color: var(--ink);
 }
+
 [data-theme=dark] footer {
-  color: #7c8b99;
-  border-color: #1b2733;
+  color: var(--ink-muted);
+  border-color: var(--border);
 }
+
 [data-theme=dark] .demo iframe {
   background: #0b1118;
-  border-color: #27384a;
+  border-color: var(--border);
 }

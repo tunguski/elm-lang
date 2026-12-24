@@ -69,9 +69,9 @@ jsonRoundTripTests =
         ]
 ```
 
-### Example 2: Algebraic Laws for `Default` + `Merge`
+### Example 2: Checking `Default` + `Merge` Rules
 
-Prove that `emptyStyle` is a true identity for `mergeStyle` and that `mergeStyle` is associative across 100 random `CellStyle` values (including nested `Align` enums, booleans, class lists, and `Maybe` colors):
+Verify that merging with `emptyStyle` leaves any style unchanged, and that grouping merges in different orders gives the same result across 100 random `CellStyle` values:
 
 ```elm
 import Expect

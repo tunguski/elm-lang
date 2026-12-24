@@ -1,86 +1,121 @@
 :root {
-  --accent: #5fabdc;
-  --ink: #293c4b;
+  --accent: #2f89c5;
+  --ink: #1e293b;
 }
+
 * {
   box-sizing: border-box;
 }
+
 body {
   margin: 0;
   font-family: system-ui, -apple-system, Segoe UI, sans-serif;
   color: var(--ink);
+  line-height: 1.6;
 }
-.bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 12px 24px;
-  border-bottom: 1px solid #eee;
-  position: sticky;
-  top: 0;
-  background: #fff;
-}
-.home {
-  color: var(--accent);
-  text-decoration: none;
-  font-weight: 600;
-}
+
 main {
-  max-width: 900px;
+  max-width: 920px;
   margin: 0 auto;
-  padding: 24px;
+  padding: 28px 32px 56px;
 }
+
+h1 {
+  margin-top: 0;
+  color: var(--ink-strong, #0f172a);
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 h1 small {
-  font-size: .9rem;
-  color: #889;
+  font-size: .92rem;
+  color: var(--ink-muted, #64748b);
   font-weight: 400;
 }
+
 .demo-head {
   display: flex;
   justify-content: flex-end;
-  margin-bottom: 6px;
+  margin-bottom: 8px;
 }
+
 .newtab {
   color: var(--accent);
   text-decoration: none;
-  font-size: .85rem;
+  font-size: .86rem;
   font-weight: 600;
 }
+
 .newtab:hover {
   text-decoration: underline;
 }
+
 .demo iframe {
   width: 100%;
   min-height: 420px;
-  border: 1px solid #e3e3e3;
+  border: 1px solid var(--border, #e2e8f0);
   border-radius: 10px;
   background: #fff;
 }
+
+.src {
+  margin-top: 28px;
+}
+
+.src h2 {
+  font-size: 1.2rem;
+  margin: 0 0 10px;
+  color: var(--ink-strong, #0f172a);
+}
+
 .src pre {
-  background: #0f1720;
+  background: var(--pre-bg, #0f1720);
   border-radius: 10px;
   overflow: auto;
   line-height: 1.5;
 }
+
 .src pre code {
   display: block;
   padding: 16px;
   color: #e6edf3;
 }
+
 .badge {
   font-size: .72rem;
+  font-weight: 600;
   padding: 3px 10px;
   border-radius: 999px;
 }
+
 .badge.live {
   background: #e3f4e1;
-  color: #246b1e;
+  color: #1f5e1a;
 }
+
 .badge.snapshot {
   background: #fdf0d5;
   color: #8a5a00;
 }
+
 .badge.failed {
   background: #f6dada;
   color: #9a1e1e;
+}
+
+[data-theme=dark] .badge.live {
+  background: #173623;
+  color: #86e2a1;
+}
+
+@media (max-width: 760px) {
+  main {
+    padding: 20px 18px 44px;
+  }
+
+  .demo iframe {
+    min-height: 340px;
+  }
 }

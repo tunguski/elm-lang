@@ -77,7 +77,7 @@ When `Kv.parse` reads input text:
 | `Kv.build` | `BuilderOf r -> CodecOf r` | Finalize a customized builder |
 | `Kv.format` | `CodecOf r -> r -> String` | Format a record into newline-separated `key=value` lines |
 | `Kv.parse` | `CodecOf r -> String -> Result String r` | Parse `key=value` text into `Result String r` |
-| `Kv.encode` / `Kv.decode` | Run a standalone `Kv.Codec a` value codec | |
+| `Kv.encode` / `Kv.decode` | `Kv.Codec a -> a -> String` / `String -> Result String a` | Format or parse a single value |
 
 ### Builder Modifiers (All Checked via `#field`)
 

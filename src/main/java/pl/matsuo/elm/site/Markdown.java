@@ -211,7 +211,7 @@ public final class Markdown {
 
   /** Renders a GitHub-style table starting at {@code lines[start]}; returns the last consumed row. */
   private static int table(StringBuilder out, String[] lines, int start) {
-    out.append("<table>\n");
+    out.append("<div class=\"table-wrap\"><table>\n");
     List<String> header = cells(lines[start]);
     out.append("<thead><tr>");
     for (String c : header) {
@@ -226,7 +226,7 @@ public final class Markdown {
       }
       out.append("</tr>\n");
     }
-    out.append("</tbody></table>\n");
+    out.append("</tbody></table></div>\n");
     return i - 1;
   }
 

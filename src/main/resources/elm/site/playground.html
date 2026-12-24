@@ -12,19 +12,22 @@
 %NAV%
 <main>
   <h1>Interactive backend playground</h1>
-  <p>These Elm functions were compiled ahead of time to both JavaScript and WebAssembly.
-  Pick one and an input — it runs in <em>both</em> compiled backends right here, with timings.</p>
+  <p>These Elm functions are compiled ahead of time to both JavaScript and WebAssembly.
+  Choose a function and an input number to run both versions in your browser and compare
+  their results and timings.</p>
   <pre class="src"><code class="language-elm">%SRC%</code></pre>
   <div class="controls">
-    <select id="fn"><option>fib</option><option>factorial</option><option>sumTo</option><option>triple</option></select>
-    <input id="n" type="number" value="25" min="0" max="40">
+    <select id="fn" aria-label="Function"><option>fib</option><option>factorial</option><option>sumTo</option><option>triple</option></select>
+    <input id="n" type="number" value="25" min="0" max="40" aria-label="Input value">
     <button id="run">Run</button>
   </div>
-  <table>
-    <tr><th>Backend</th><th>Result</th><th>Time</th></tr>
-    <tr><td>JavaScript</td><td id="jsr">—</td><td id="jst"></td></tr>
-    <tr><td>WebAssembly</td><td id="wr">—</td><td id="wt"></td></tr>
-  </table>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Backend</th><th>Result</th><th>Time</th></tr></thead>
+    <tbody>
+      <tr><td>JavaScript</td><td id="jsr">—</td><td id="jst"></td></tr>
+      <tr><td>WebAssembly</td><td id="wr">—</td><td id="wt"></td></tr>
+    </tbody>
+  </table></div>
   <p id="agree"></p>
 </main>
 </div>

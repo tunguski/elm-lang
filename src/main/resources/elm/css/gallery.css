@@ -1,83 +1,177 @@
+/* Gallery landing page (index.html) — uses the shared layout and design tokens from nav.css. */
 :root {
-  --accent: #5fabdc;
-  --ink: #293c4b;
-  --bg: #fafafa;
+  --accent: #2f89c5;
+  --ink: #1e293b;
+  --bg: #f8fafc;
 }
+
 * {
   box-sizing: border-box;
 }
+
 body {
   margin: 0;
   font-family: system-ui, -apple-system, Segoe UI, sans-serif;
   color: var(--ink);
-  background: var(--bg);
+  background: var(--bg-subtle, #f8fafc);
+  line-height: 1.6;
 }
-.hero {
-  padding: 48px 24px 24px;
-  max-width: 1000px;
+
+.gallery-main {
+  max-width: 1080px;
   margin: 0 auto;
+  padding: 28px 32px 56px;
 }
+
+.hero {
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--border, #e2e8f0);
+}
+
 .hero h1 {
-  font-size: 2.6rem;
-  margin: 0 0 8px;
+  font-size: 2.3rem;
+  line-height: 1.15;
+  margin: 0 0 10px;
+  color: var(--ink-strong, #0f172a);
+}
+
+.hero .lead {
+  max-width: 68ch;
+  margin: 0 0 14px;
+  color: var(--ink-muted, #526274);
+  font-size: 1.02rem;
+  line-height: 1.6;
+}
+
+.stats {
+  margin: 0 0 16px;
+}
+
+.stat-pill {
+  display: inline-block;
+  font-size: .82rem;
+  font-weight: 600;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: #e3f4e1;
+  color: #1f5e1a;
+}
+
+.quick-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border, #e2e8f0);
+  background: var(--surface, #fff);
+  color: var(--ink-strong, #0f172a);
+  text-decoration: none;
+  font-size: .86rem;
+  font-weight: 500;
+  transition: border-color .15s, background .15s, color .15s;
+}
+
+.chip:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft, rgba(47, 137, 197, 0.10));
   color: var(--accent);
 }
-.hero p {
-  max-width: 60ch;
-  line-height: 1.5;
+
+.chip-doc {
+  border-color: rgba(47, 137, 197, 0.35);
+  color: var(--accent);
 }
-.stats {
-  font-size: .9rem;
-  color: #667;
+
+.chip-ghost {
+  background: transparent;
+  color: var(--ink-muted, #526274);
 }
-main {
-  max-width: 1000px;
-  margin: 0 auto;
-  padding: 0 24px 48px;
+
+.cat-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 18px 0 8px;
 }
-h2 {
-  margin: 32px 0 12px;
-  border-bottom: 2px solid #eee;
-  padding-bottom: 4px;
+
+.cat-nav a {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--surface-subtle, #f1f5f9);
+  color: var(--ink-muted, #526274);
+  text-decoration: none;
+  font-size: .8rem;
+  font-weight: 500;
+  transition: background .15s, color .15s;
 }
+
+.cat-nav a:hover {
+  background: var(--accent-soft, rgba(47, 137, 197, 0.12));
+  color: var(--accent);
+}
+
+.cat {
+  scroll-margin-top: 16px;
+}
+
+.gallery-main h2 {
+  font-size: 1.25rem;
+  margin: 28px 0 12px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border, #e2e8f0);
+  color: var(--ink-strong, #0f172a);
+}
+
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(225px, 1fr));
   gap: 16px;
 }
+
 .card {
   display: flex;
   flex-direction: column;
-  border: 1px solid #e3e3e3;
+  border: 1px solid var(--border, #e2e8f0);
   border-radius: 10px;
   overflow: hidden;
   text-decoration: none;
   color: inherit;
-  background: #fff;
-  transition: box-shadow .15s, transform .15s;
+  background: var(--surface, #fff);
+  transition: box-shadow .16s, transform .16s, border-color .16s;
 }
+
 .card:hover {
-  box-shadow: 0 6px 20px rgba(0, 0, 0, .12);
+  border-color: var(--accent);
+  box-shadow: 0 8px 22px rgba(15, 23, 32, 0.10);
   transform: translateY(-2px);
 }
+
 .thumb {
-  height: 150px;
+  height: 148px;
   background: #fff;
   overflow: hidden;
-  border-bottom: 1px solid #eee;
+  border-bottom: 1px solid var(--border, #e2e8f0);
   position: relative;
 }
+
 .thumb iframe {
   position: absolute;
   top: 0;
   left: 0;
   width: 200%;
-  height: 300px;
+  height: 296px;
   border: 0;
   transform: scale(.5);
   transform-origin: top left;
   pointer-events: none;
 }
+
 .meta {
   display: flex;
   align-items: center;
@@ -85,50 +179,111 @@ h2 {
   padding: 10px 12px;
   gap: 8px;
 }
+
+.meta strong {
+  color: var(--ink-strong, #0f172a);
+  font-size: .92rem;
+}
+
 .badge {
   font-size: .7rem;
+  font-weight: 600;
   padding: 2px 8px;
   border-radius: 999px;
   white-space: nowrap;
 }
+
 .badge.live {
   background: #e3f4e1;
-  color: #246b1e;
+  color: #1f5e1a;
 }
+
 .badge.snapshot {
   background: #fdf0d5;
   color: #8a5a00;
 }
+
 .badge.failed {
   background: #f6dada;
   color: #9a1e1e;
 }
+
 footer {
-  max-width: 1000px;
-  margin: 0 auto;
-  padding: 24px;
-  color: #889;
+  margin-top: 40px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border, #e2e8f0);
+  color: var(--ink-muted, #64748b);
   font-size: .85rem;
 }
-/* Dark theme: explicit toggle, or the OS default unless the visitor chose light. */
+
+@media (max-width: 760px) {
+  .gallery-main {
+    padding: 20px 18px 44px;
+  }
+
+  .hero h1 {
+    font-size: 1.9rem;
+  }
+
+  .grid {
+    grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+    gap: 12px;
+  }
+}
+
+/* Dark theme: explicit toggle, or OS preference unless visitor chose light. */
 [data-theme=dark] body {
   background: #0f1720;
+  color: #cdd9e5;
+}
+
+[data-theme=dark] .card {
+  background: #16202c;
+  border-color: #253445;
+}
+
+[data-theme=dark] .card:hover {
+  border-color: #6cb8ea;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+[data-theme=dark] .meta strong {
+  color: #f0f6fc;
+}
+
+[data-theme=dark] .chip {
+  background: #16202c;
+  border-color: #253445;
   color: #e6edf3;
 }
-[data-theme=dark] .card {
-  background: #1b2535;
-  border-color: #2f3e54;
+
+[data-theme=dark] .chip-doc {
+  border-color: rgba(108, 184, 234, 0.4);
+  color: #6cb8ea;
 }
+
+[data-theme=dark] .chip-ghost {
+  background: transparent;
+  color: #8b9eb0;
+}
+
+[data-theme=dark] .stat-pill,
+[data-theme=dark] .badge.live {
+  background: #173623;
+  color: #86e2a1;
+}
+
 [data-theme=dark] h2 {
-  border-bottom-color: #243041;
+  border-bottom-color: #253445;
 }
+
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme=light]) body {
     background: #0f1720;
-    color: #e6edf3;
+    color: #cdd9e5;
   }
   :root:not([data-theme=light]) .card {
-    background: #1b2535;
-    border-color: #2f3e54;
+    background: #16202c;
+    border-color: #253445;
   }
 }

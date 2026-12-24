@@ -1,10 +1,8 @@
 # Backends
 
-One front end (lexer + parser + Hindley–Milner type checker) feeds **six** backends — five that execute Elm, and one that emits a front-end project for another toolchain to build. They
-share a single value model and are kept honest by [cross-backend differential
-tests](../src/test/java/pl/matsuo/elm/DifferentialPropertyTest.java). This guide compares them: what
-each runs, how to invoke it, and when to reach for it. See also the
-[language coverage reference](language-coverage.md).
+One shared front end (lexer, parser, and type checker) feeds **six** backends: five that run Elm code, and one that generates a TypeScript/JavaScript project for another web framework. All execution backends share the same runtime semantics and are checked against each other by [cross-backend differential tests](../src/test/java/pl/matsuo/elm/DifferentialPropertyTest.java).
+
+This guide explains what each backend does, how to run it, and when to choose it. For a full list of supported Elm features, see [Language Coverage](language-coverage.md).
 
 ## At a glance
 
@@ -26,62 +24,37 @@ frameworks.
 
 ## Truffle interpreter (the reference)
 
-The AST is compiled to a tree of Truffle `Node`s rooted at call targets, so on GraalVM the Graal
-compiler partial-evaluates hot functions into machine code; arithmetic/comparison use self-specializing
-DSL nodes (`+ - * // < == …`). This is the default and the **source of truth** for semantics: every
-other backend is differential-tested against it. It runs the whole language and performs real effects
-headlessly (`elm run`/`script`/`server` do actual HTTP, file and time I/O; tests use a deterministic
-offline driver).
+The compiler turns Elm code into Truffle AST nodes backed by indexed `VirtualFrame` slots, inline call caches, and native loop nodes. On GraalVM, hot functions and tail-recursive loops compile directly to native machine code. This is the default backend and the reference implementation: every other backend is tested against it. It runs the full language and supports real HTTP, file, and timer I/O in `elm run`, `elm script`, and `elm server` (while `elm test` runs deterministically offline).
 
 ## Bytecode VM
 
-A compact 24-opcode bytecode compiled from the same AST and run on an operand-stack VM, with tail
-calls (`TAIL_CALL`) so deep recursion doesn't overflow. Same language and semantics as the
-interpreter (they are differential-tested against each other), with a different performance profile —
-useful as an allocation-light alternative and a check on the interpreter.
+Compiles Elm to a compact, portable bytecode format (`.elmbc`) that runs on a pure-Java stack VM with no GraalVM dependency. It supports tail-call optimization (`TAIL_CALL`), local variable slots, inline caches, and specialized opcodes. It supports the same language and semantics as the Truffle interpreter and is useful wherever you want a small, portable JVM runtime.
 
 ## JavaScript
 
-Textual codegen plus a small kernel runtime (`kernel.js`/`dom.js`); functions become native curried
-arrow functions, in the spirit of the official Elm compiler. It bundles multiple modules and ships a
-browser runtime: virtual-DOM diff for The Elm Architecture (`Browser.sandbox`/`element`/`document`/
-`application`), and real effects — `Random`, `Http` (full request builder), `Time`, `Task`, `File`,
-`Browser.Dom`/`Events`, and WebGL rendering to a real `<canvas>`. This is the backend for deploying
-to the web; `make --optimize` tree-shakes and minifies.
+Generates readable JavaScript paired with a small browser runtime (`kernel.js` and `dom.js`). It bundles multi-module projects and provides a full browser runtime: virtual-DOM diffing for The Elm Architecture (`Browser.sandbox`, `element`, `document`, `application`), plus `Random`, `Http`, `Time`, `Task`, `File`, `Browser.Dom`, `Browser.Events`, and WebGL. Use `elm make --optimize` to remove unused code and minify the output for production.
 
 ## WASM — linear memory
 
-Emits a WebAssembly binary directly (no external assembler) for a broad runtime subset:
+Emits a `.wasm` binary directly (with no external assembler) for pure computation:
 
-- `Int` / `Bool` / `Float` (an `f64` carried in the uniform `i64`),
-- a growable linear-memory heap holding **cons-lists**, **tuples**, **tagged custom types**,
-  type-directed **strings**, and self-describing **row-polymorphic records**,
-- **first-class functions** — closures and currying via a uniform closure value + a generic `$apply`
-  runtime, with lambdas lambda-lifted,
-- **tail calls** compiled to `return_call`, so recursive loops run at any depth,
-- `case` over `[]`/`::`, tuples, custom-type tags and **scalar (Int/Char) literals**,
-- list `(++)` concatenation, and **partially-applied constructors** (a constructor used as a value
-  becomes a closure over a synthesised wrapper).
+- `Int`, `Bool`, and `Float` values,
+- a growable linear-memory heap for **lists**, **tuples**, **custom types**, **strings**, and **records**,
+- **first-class functions**, closures, and currying,
+- **tail calls** via WebAssembly `return_call`, so deep tail recursion runs in constant stack space,
+- `case` matching over lists, tuples, custom types, and `Int`/`Char` literals,
+- list concatenation (`++`) and partially applied constructors.
 
-So recursive list/ADT, float, string, record, higher-order and curried code compiles and runs
-anywhere `WebAssembly` does. It performs no effects — it is pure computation.
+Because it performs no browser or OS effects, linear-memory WASM is well suited for pure computation inside any WebAssembly host.
 
 ## WasmGC
 
-A second WASM code path that targets host-**garbage-collected** `struct`/`array` references — no
-linear memory, no manual reclamation. It covers `Int`/`Bool`/`Float`, `String`, lists of any element,
-tuples, closed records, nullary and **argument-carrying custom types** (including recursive and
-**polymorphic** ones, monomorphised to their uses — including built-in `Maybe`/`Result`), `case` over
-all of those plus scalar literals, list `(++)`, destructuring parameters, and **first-class
-functions** — top-level functions as values, capturing lambdas (lifted to closure structs that carry
-their captures), multi-parameter lambdas and **currying** (a closure chain applied one argument at a
-time via `call_ref`).
+A second WebAssembly backend targeting host **garbage-collected** `struct` and `array` references — no linear memory or manual memory management needed. It supports `Int`, `Bool`, `Float`, `String`, lists, tuples, closed records, custom types (including recursive and polymorphic types such as `Maybe` and `Result`), pattern matching, list `(++)`, destructuring parameters, capturing closures, and currying via `call_ref`.
 
-## Choosing
+## Choosing a backend
 
-- **Writing/iterating, scripts, servers, tests** → the interpreter (default). Real effects, full
-  language, best diagnostics.
-- **Shipping a web app** → the JavaScript backend (`make`).
-- **Portable pure compute** (sandbox, plugin, edge) → linear-memory WASM, or WasmGC where a
-  host-GC'd value model is preferable and you don't need capturing closures.
-- **A second opinion on semantics / allocation profile** → the bytecode VM.
+- **Day-to-day development, scripts, servers, and tests** → Truffle interpreter (default). Full language, real I/O, and the best diagnostics.
+- **Shipping a web app** → JavaScript backend (`elm make`).
+- **Integrating with React, Mithril, or Angular** → [TypeScript backend](ts-backend.md) (`elm ts`).
+- **Portable pure compute** (sandboxes, plugins, edge runtimes) → linear-memory WASM, or WasmGC when your host supports WebAssembly GC types.
+- **Portable JVM execution without GraalVM** → Bytecode VM (`--backend bytecode`).

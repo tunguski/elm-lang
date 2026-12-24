@@ -12,18 +12,19 @@
 %NAV%
 <main>
   <h1>JavaScript vs WebAssembly</h1>
-  <p>Each Elm expression below is compiled by two backends and run right here in your
-  browser: the <strong>JavaScript</strong> backend and the from-scratch <strong>WebAssembly</strong>
-  backend (a wasm binary instantiated via <code>WebAssembly.instantiate</code>). Results span
-  <code>Int</code>, <code>Float</code>, <code>String</code> and <code>List</code> — the
-  non-numeric ones cross the wasm boundary as heap pointers the page decodes from linear
-  memory. The interpreter's value is the expected baseline; ✓ means all three agree.</p>
-  <table>
+  <p>Each Elm expression below is compiled by two backends and run live in your browser:
+  the <strong>JavaScript</strong> backend and the <strong>WebAssembly</strong> backend
+  (a <code>.wasm</code> binary loaded with <code>WebAssembly.instantiate</code>).
+  The examples cover <code>Int</code>, <code>Float</code>, <code>String</code>, and
+  <code>List</code> values. Strings and lists are returned from WebAssembly as heap pointers
+  and decoded from linear memory. The interpreter value is the reference answer;
+  <strong>✓</strong> means all three match.</p>
+  <div class="table-wrap"><table>
     <thead><tr><th>Expression</th><th>Interpreter</th><th>JS</th><th>WASM</th><th></th></tr></thead>
     <tbody>
 %ROWS%
     </tbody>
-  </table>
+  </table></div>
   %PERF%
 </main>
 </div>

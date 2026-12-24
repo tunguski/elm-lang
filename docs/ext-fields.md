@@ -8,7 +8,7 @@ In standard Elm, `.age` gives you a getter function (`{ r | age : a } -> a`), bu
 
 ## 1. The `#field` Literal
 
-Prefix any lowercase field name with `#` to construct a row-polymorphic `Field`:
+Put `#` before any lowercase field name to create a reusable `Field` handle:
 
 ```elm
 import Field exposing (Field)
@@ -16,7 +16,7 @@ import Field exposing (Field)
 -- `#age` has type:
 --   Field { r | age : a } a
 --
--- It desugars at compile time to:
+-- The compiler expands it to:
 --   { name = "age"
 --   , get = \r -> r.age
 --   , set = \v r -> { r | age = v }
@@ -36,7 +36,7 @@ type alias Setter record value =
     value -> record -> record
 ```
 
-Because `#field` is row-polymorphic, `#name` works on **any** record that has a `name` field — and fails to compile if you mistype the field name or pass the wrong value type.
+`#name` works on **any** record that has a `name` field — and fails to compile if you mistype the field name or pass the wrong value type.
 
 ---
 

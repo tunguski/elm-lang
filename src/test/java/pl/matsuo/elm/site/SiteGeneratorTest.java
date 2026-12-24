@@ -192,9 +192,20 @@ class SiteGeneratorTest {
         server.contains("github.com/tunguski/elm-lang/blob/master/"),
         "repo links absolute-ised to the default branch");
 
-    // The landing page links to the rendered docs.
+    // The landing page links to the rendered docs and shares the unified sidebar layout.
     String index = Files.readString(out.resolve("index.html"), StandardCharsets.UTF_8);
     assertTrue(index.contains("scripting.html"), "index should link the scripting guide");
     assertTrue(index.contains("server.html"), "index should link the server guide");
+    assertTrue(index.contains("<nav class=\"sidebar\">"), "index uses the unified left sidebar");
+    assertTrue(index.contains("href=\"nav.css\"") && index.contains("src=\"nav.js\""),
+        "index loads shared sidebar stylesheet and script");
+    assertTrue(
+        index.contains("<details class=\"group\" open><summary class=\"label\">Demos</summary>")
+            && index.contains("<details class=\"group\" open><summary class=\"label\">Guides</summary>")
+            && index.contains("<details class=\"group\" open><summary class=\"label\">Extensions</summary>"),
+        "sidebar sections use native collapsible details/summary groups");
+    String navJs = Files.readString(out.resolve("nav.js"), StandardCharsets.UTF_8);
+    assertTrue(navJs.contains("max-width: 760px") && navJs.contains("removeAttribute(\"open\")"),
+        "nav.js folds sidebar groups by default on mobile viewports");
   }
 }

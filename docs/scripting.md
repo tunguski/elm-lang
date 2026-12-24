@@ -1,14 +1,10 @@
 # Shell scripting in Elm
 
-`elm script <file.elm> [args…]` runs an Elm file as a command-line script on the JIT interpreter —
-a from-scratch take on [elm-posix](https://github.com/albertdahlin/elm-posix). A script exposes a
-`main : Posix.Io` value that *describes* a sequence of effects as data; the runner walks that
-description and performs the real I/O, then exits with the script's status code.
+`elm script <file.elm> [args…]` runs an Elm file as a command-line script on the JVM interpreter — inspired by [elm-posix](https://github.com/albertdahlin/elm-posix). Your script defines a `main : Posix.Io` value that describes what I/O steps to run. The runner executes those steps in order and exits with your script's exit code.
 
 ## The Posix module
 
-Build the `Io` description with these helpers (effects that produce a value take a continuation, so
-scripts read in continuation-passing style):
+Build your `Io` workflow with these helpers. Steps that return a value take a callback function so you can decide what to run next:
 
 | Helper | Type | Effect |
 |---|---|---|
@@ -52,9 +48,7 @@ The name `WordCount` resolves to the bundled demo; you can also pass any path to
 
 ## Structured shell commands (the Bash module)
 
-The bundled [`Bash`](../src/main/elm/lib/Bash.elm) module adds common shell commands that
-return **structured Elm values** instead of text you have to re-parse — `ls`/`find` give `Entry`
-records, `grep` gives `Match` records, `wc` gives a `Counts` record, and `exec` gives a `Proc`:
+The bundled [`Bash`](../src/main/elm/lib/Bash.elm) module provides common shell commands that return **typed Elm values** instead of raw text you have to parse by hand. For example, `ls` and `find` return `Entry` records, `grep` returns `Match` records, `wc` returns a `Counts` record, and `exec` returns a `Proc` record:
 
 | Command | Result | Like |
 |---|---|---|
@@ -133,19 +127,11 @@ HEAD is 7a6146c
 
 ## Text-processing libraries (Awk, M4, Csv)
 
-These bundled libraries help Elm scripts build text for the classic Unix tools. `Awk` and `M4`
-*compose the tool's own source* (an awk program / m4 macros) as plain `String` values you embed in a
-shell script or pass on a command line — they don't reimplement awk/m4. `Csv` parses and encodes CSV
-data. All are plain functions — no `Io` — so they compose inside any handler and are easy to test.
+These bundled libraries help Elm scripts work with classic Unix tools and CSV files. `Awk` and `M4` generate source text for `awk` and `m4` as plain `String` values that you can save to a file or pass to `Bash.exec`. `Csv` parses and encodes CSV data directly in Elm. Because all three are pure functions (no `Io`), they are easy to combine and unit-test.
 
 ### Awk
 
-[`Awk`](../src/main/elm/lib/Awk.elm) **builds awk program text** to embed in a generated
-shell script or pass to `awk` — it doesn't run awk. An awk program is a list of `pattern { action }`
-rules: `begin`/`end`/`on cond`/`matchLine re`/`eachLine`. `program` renders them, `oneLiner`
-single-quotes the result for a command line, and `invocation` builds the `awk` argument list. The
-expression helpers produce awk text: `field 1` is `$1`, `nf`/`nr`, `print`/`printf`/`assign`/`addTo`,
-`call` for functions (`substr`, `toupper`, `gsub`, …) and `matches` for `~ /re/`.
+[`Awk`](../src/main/elm/lib/Awk.elm) **builds `awk` program text** — it does not run `awk` itself. An `awk` program is a list of `pattern { action }` rules (`begin`, `end`, `on cond`, `matchLine re`, `eachLine`). Use `program` to render the script, `oneLiner` to single-quote it for a shell command, and `invocation` to build the argument list for `Bash.exec "awk"`. Expression helpers generate `awk` syntax: `field 1` becomes `$1`, `nf`/`nr` refer to field/record counts, `print`/`printf`/`assign`/`addTo` build statements, `call` invokes functions (`substr`, `toupper`, `gsub`, …), and `matches` builds `~ /re/`.
 
 ```elm
 import Awk exposing (..)
@@ -171,11 +157,7 @@ The bundled `AwkSum.elm` demo prints the awk command to sum a column:
 
 ### M4
 
-[`M4`](../src/main/elm/lib/M4.elm) **builds m4 macro source** to save as a `.m4` file or
-pipe to `m4` — it doesn't run m4. `define`/`undefine` write quoted definitions, `call` writes an
-invocation, and `program` joins statements into a document. Inside a body, `arg 1` is `$1`, `args` is
-`$*`, `argCount` is `$#` and `macroName` is `$0`; `ifelse`/`ifdef`/`eval`/`include` write those
-builtins, `quote` adds `` `…' `` quoting and `dnl` swallows a trailing newline.
+[`M4`](../src/main/elm/lib/M4.elm) **builds `m4` macro text** to save as a `.m4` file or pipe into `m4` — it does not run `m4` itself. Use `define` and `undefine` for macro definitions, `call` to invoke a macro, and `program` to join statements into a full file. Inside a macro body, `arg 1` becomes `$1`, `args` is `$*`, `argCount` is `$#`, and `macroName` is `$0`. Helpers like `ifelse`, `ifdef`, `eval`, `include`, `quote`, and `dnl` emit the corresponding `m4` builtins.
 
 ```elm
 import M4
@@ -213,7 +195,4 @@ rows =
 
 ## How it runs
 
-The handler is pure data, so a script is trivial to test: build the `Io` value and walk it with a
-fake stdin/stdout. The runner (`ScriptRunner`) performs `print`/`readLine`/`readFile`/`writeFile`
-against real streams and the filesystem, applies each continuation to the result, and returns the
-exit code from `exit`/`done`.
+Because a script's `Io` value is plain data, you can test it without touching real files or terminals by walking the `Io` steps with fake input and output. In production, `ScriptRunner` runs each step against real streams and files, passes each result to your callback, and returns the exit code from `exit` or `done`.

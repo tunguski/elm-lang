@@ -1,9 +1,6 @@
 # The TypeScript / front-end-framework backend
 
-A sixth backend: Elm → **TypeScript (or JavaScript) for a front-end framework**. Unlike the `js`
-backend — which ships a self-contained bundle with its own virtual DOM — this one emits a *source
-tree* for an existing framework toolchain: a Vite project of `.ts` modules that `tsc --strict`
-accepts and that renders through **React**, **Mithril** or **Angular**.
+This backend compiles Elm into **TypeScript (or JavaScript) for an existing web framework**. Unlike `elm make` — which outputs a standalone bundle with its own virtual DOM — `elm ts` writes a clean Vite project of `.ts` modules that renders through **React**, **Mithril**, or **Angular**.
 
 ```sh
 elm ts Main.elm -o web                      # a React + TypeScript + Vite project
@@ -14,27 +11,18 @@ elm ts Main.elm --project . -o web --main Main   # pick the entry when a project
 cd web && npm install && npm run dev
 ```
 
-## One compiler, two knobs — not three compilers
+## One compiler, two options — not three compilers
 
-The three frameworks share almost everything. Translating Elm's value language — custom types to
-discriminated unions, records to object types, pattern matching to `switch`, currying, `let`/`case`
-lowering, the `List`/`Maybe`/`Result` runtime — is identical whichever framework renders the result.
-So there is **one** compiler, parameterised on two orthogonal axes:
+The three framework targets share almost everything. Translating Elm custom types, records, pattern matching, currying, `let`/`case`, and standard library modules is identical no matter which UI framework renders the page. Instead of maintaining three separate compilers, one compiler takes two independent options:
 
-| Knob | Values | What it changes |
+| Option | Values | What it changes |
 |---|---|---|
-| `--lang` | `ts` (default), `js` | Only [`TsPrinter`](../src/main/java/pl/matsuo/elm/codegen/ts/TsPrinter.java): whether type annotations, type aliases, type-only imports and `as` casts are printed or erased. Both walk the same tree. |
-| `--framework` | `react` (default), `mithril`, `angular` | Only which runtime directories and scaffold are copied into the project. |
+| `--lang` | `ts` (default), `js` | Only [`TsPrinter`](../src/main/java/pl/matsuo/elm/codegen/ts/TsPrinter.java): prints or omits TypeScript type annotations, aliases, type-only imports, and `as` casts. |
+| `--framework` | `react` (default), `mithril`, `angular` | Only which runtime files and starter template are copied into the output project. |
 
-The framework knob turns out to be **smaller than expected**, and that is the main design finding.
-`Html.div attrs kids` is an ordinary function call; what differs between frameworks is the
-*implementation* of the function it calls, not the call. So `TsCompiler` knows nothing about React,
-Mithril or Angular, and a [`FrameworkTarget`](../src/main/java/pl/matsuo/elm/codegen/ts/FrameworkTarget.java)
-is a choice of runtime directories plus npm dependencies — not a second code generator.
+Because `Html.div attrs kids` is just a regular Elm function call, `TsCompiler` stays completely framework-agnostic. A [`FrameworkTarget`](../src/main/java/pl/matsuo/elm/codegen/ts/FrameworkTarget.java) only selects the runtime implementation and npm dependencies.
 
-This is checked, not just asserted: `TsBackendTest.sameAppCodeForEveryFramework` compiles the same
-program for all three targets and fails unless the generated application modules come out
-byte-identical.
+This guarantee is enforced by `TsBackendTest.sameAppCodeForEveryFramework`, which compiles the same program for React, Mithril, and Angular and verifies that the generated application modules are byte-for-byte identical.
 
 ## Pipeline
 
@@ -139,12 +127,7 @@ application and never revisits them. Two consequences shape the generated code:
   neighbours, the signature the rest of the program sees stays exact, and TypeScript still rejects a
   cast between genuinely unrelated types.
 
-Even so, a heavily polymorphic program can leave type errors TypeScript reports and Elm did not —
-they are TypeScript failing to reproduce a proof Elm already completed, not defects in the program.
-**So `npm run build` is `vite build`, and `npm run typecheck` is separate and advisory.** esbuild
-strips the types without checking them, which is the right division of labour when the source
-language has already been type-checked. Ordinary application code passes `tsc --strict` cleanly; the
-compiler's own test suite asserts that for the programs it generates.
+Even so, very generic Elm code can occasionally trigger TypeScript warnings that Elm itself already proved safe. Because Elm has already type-checked your program, **`npm run build` runs `vite build` directly, while `npm run typecheck` is a separate optional check.** Ordinary app code passes `tsc --strict` cleanly, and the test suite verifies this for generated projects.
 
 ## What is not done yet
 

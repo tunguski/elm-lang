@@ -50,6 +50,7 @@ public final class GalleryBuild {
     ASSETS.put("page.css", "/elm/css/page.css");
     ASSETS.put("docs.css", "/elm/css/docs.css");
     ASSETS.put("nav.css", "/elm/css/nav.css");
+    ASSETS.put("nav.js", "/elm/js/nav.js");
     ASSETS.put("site.css", "/elm/css/site.css");
     ASSETS.put("theme.js", "/elm/js/theme.js");
   }

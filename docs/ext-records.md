@@ -2,9 +2,9 @@
 
 > Requires `"extensions": ["generics"]` in `elm.json` or `--ext=generics`. See [Extensions Overview](extensions.md).
 
-Sometimes a record has many named fields that all share the **exact same value type**: a color `Palette` (all `String`s), a 4-edge `Borders` box (all `Maybe Border`), an i18n dictionary (60 `String`s), or a row of numeric metrics (all `Float`s).
+Sometimes a record has many named fields that all share the **exact same value type** — for example, a color `Palette` (all `String`s), four-sided `Borders` (all `Maybe Border`), a translation table (all `String`s), or a row of numeric metrics (all `Float`s).
 
-`Record.Table` lets you inspect, iterate, map, fold, and hydrate such records generically — while **statically rejecting** mixed-type records at compile time.
+`Record.Table` lets you list keys and values, map, fold, and patch such records by name — while **catching mixed-type records at compile time**.
 
 ---
 
@@ -12,27 +12,27 @@ Sometimes a record has many named fields that all share the **exact same value t
 
 | Function / Type | Signature | Behavior |
 | --- | --- | --- |
-| `Record.Table r v` | Opaque type | Derived reflection table for homogeneous record `r` with field value type `v` |
-| `Record.Leaf v` | Opaque type | Witness marking a custom type `v` as an atomic leaf value |
-| `Record.leaf` | `Leaf v` | Construct a leaf witness for a custom type (pass via `using [...]`) |
+| `Record.Table r v` | Opaque type | Generated table for a record `r` whose fields all have type `v` |
+| `Record.Leaf v` | Opaque type | Marker telling `derive` to treat a custom type `v` as a single field value |
+| `Record.leaf` | `Leaf v` | Create a leaf marker for a custom type (pass via `using [...]`) |
 | `Record.keys` | `Table r v -> List String` | All field names of `r` in declaration order |
 | `Record.values` | `Table r v -> r -> List v` | All field values of `r` in declaration order |
 | `Record.toPairs` | `Table r v -> r -> List ( String, v )` | All `( fieldName, value )` pairs in declaration order |
-| `Record.mapValues` | `Table r v -> (v -> v) -> r -> r` | Apply a transformation to every field value |
+| `Record.mapValues` | `Table r v -> (v -> v) -> r -> r` | Apply a function to every field value |
 | `Record.mapWithKey` | `Table r v -> (String -> v -> v) -> r -> r` | Transform every field value with access to its field name |
-| `Record.fromDict` | `Table r v -> Dict String v -> r -> r` | Patch fields of a base record from a `Dict String v` (missing keys keep base values) |
+| `Record.fromDict` | `Table r v -> Dict String v -> r -> r` | Update fields of a base record from a `Dict String v` (missing keys keep base values) |
 | `Record.foldl` | `Table r v -> (String -> v -> acc -> acc) -> acc -> r -> acc` | Fold over every `( fieldName, value )` pair left to right |
 
 ---
 
-## 2. Built-In Leaf Types & Compile-Time Homogeneity Check
+## 2. Built-In Leaf Types & Compile-Time Safety
 
-Built-in leaf types supported automatically:
+Built-in field value types supported automatically:
 - `Int`, `Float`, `String`, `Bool`, `Char`
-- `Maybe a` (when `a` is a leaf)
-- `List a` (when `a` is a leaf)
+- `Maybe a` (when `a` is a leaf type)
+- `List a` (when `a` is a leaf type)
 
-For any custom type `MyType` (or `Maybe MyType` / `List MyType`), declare a typed witness and pass it via `using [...]`:
+For any custom type `MyType` (or `Maybe MyType` / `List MyType`), declare a typed `Record.Leaf` value and pass it via `using [...]`:
 
 ```elm
 borderLeaf : Record.Leaf Border

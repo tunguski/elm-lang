@@ -205,9 +205,11 @@ public final class SiteGenerator {
   private String navHtml(List<DocPage> docs, boolean rts, boolean editor) {
     StringBuilder b = new StringBuilder();
     b.append("<nav class=\"sidebar\">");
+    b.append("<div class=\"sidebar-head\">");
     b.append("<a class=\"brand\" href=\"index.html\">elm-lang</a>");
     b.append("<span class=\"tagline\">Elm, from scratch in Java</span>");
-    b.append("<div class=\"group\"><span class=\"label\">Demos</span>");
+    b.append("</div>");
+    b.append("<details class=\"group\" open><summary class=\"label\">Demos</summary><div class=\"group-links\">");
     b.append(navLink("index.html", "Gallery"));
     b.append(navLink("backends.html", "JS vs WASM"));
     b.append(navLink("playground.html", "Playground"));
@@ -219,26 +221,26 @@ public final class SiteGenerator {
     if (rts) {
       b.append(navLink("rts.html", "RTS Mini game"));
     }
-    b.append("</div>");
+    b.append("</div></details>");
     List<DocPage> regularDocs =
         docs.stream().filter(d -> !isExtensionDoc(d.slug())).toList();
     List<DocPage> extDocs =
         docs.stream().filter(d -> isExtensionDoc(d.slug())).toList();
     if (!regularDocs.isEmpty()) {
-      b.append("<div class=\"group\"><span class=\"label\">Guides</span>");
+      b.append("<details class=\"group\" open><summary class=\"label\">Guides</summary><div class=\"group-links\">");
       for (DocPage d : regularDocs) {
         b.append(navLink(d.slug() + ".html", navLabelFor(d)));
       }
-      b.append("</div>");
+      b.append("</div></details>");
     }
     if (!extDocs.isEmpty()) {
-      b.append("<div class=\"group\"><span class=\"label\">Extensions</span>");
+      b.append("<details class=\"group\" open><summary class=\"label\">Extensions</summary><div class=\"group-links\">");
       for (DocPage d : extDocs) {
         b.append(navLink(d.slug() + ".html", navLabelFor(d)));
       }
-      b.append("</div>");
+      b.append("</div></details>");
     }
-    b.append("<div class=\"group\">");
+    b.append("<div class=\"group group-footer\">");
     b.append(navLink("https://github.com/tunguski/elm-lang", "Source on GitHub"));
     b.append("</div>");
     b.append("</nav>");
@@ -949,7 +951,7 @@ public final class SiteGenerator {
       StringBuilder bars = new StringBuilder();
       warm.forEach(
           (name, ms) ->
-              bars.append("<div class=\"bar\"><span class=\"lbl\">")
+              bars.append("<div class=\"perf-row\"><span class=\"lbl\">")
                   .append(escape(name))
                   .append("</span><span class=\"track\"><span class=\"fill\" style=\"width:")
                   .append(String.format(java.util.Locale.US, "%.1f", Math.max(2, ms / max * 100)))

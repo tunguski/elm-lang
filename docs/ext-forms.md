@@ -174,7 +174,7 @@ viewPanel cols onUpdate form =
         ]
 ```
 
-### Example 2: Custom Blur-on-Change Widget Preserving Bespoke App CSS
+### Example 2: Custom Blur-on-Change Widget Using Your Own App CSS
 
 If your app uses its own design-system CSS classes or wants text inputs to emit on `"change"` (blur) rather than every keystroke, wrap your markup in `FE.customWidget`:
 

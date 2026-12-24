@@ -1,19 +1,13 @@
 # Language server (`elm lsp`)
 
-`elm lsp` runs a [Language Server Protocol](https://microsoft.github.io/language-server-protocol/)
-server for Elm over **stdio**. It speaks JSON-RPC 2.0 with the usual `Content-Length`-framed
-messages, so any LSP-capable editor can drive it. The same binary backs the
-[VS Code client](../editor/vscode/) — that extension is just a thin launcher.
+`elm lsp` starts a [Language Server Protocol](https://microsoft.github.io/language-server-protocol/) server for Elm over **stdin/stdout** using standard JSON-RPC 2.0 messages. Any editor with LSP support can connect to it, including the bundled [VS Code extension](../editor/vscode/).
 
 ```sh
 ./mvnw -DskipTests package      # build target/elm.jar
 java -jar target/elm.jar lsp    # start the server on stdin/stdout
 ```
 
-The server is **single-process, in-memory, and dependency-free** (no `elm.json`, no network, no
-index files on disk). It type-checks with the same Hindley–Milner inference the rest of the
-toolchain uses, so hovers, inlay hints and diagnostics are all driven by real inference rather than
-heuristics.
+The server runs in a single process, keeps its index in memory, and needs no extra setup (no network access or disk index files). It uses the same type checker as `elm check`, so hovers, inlay hints, and diagnostics match compiler errors accurately.
 
 ---
 
@@ -115,11 +109,7 @@ file under it for workspace symbols, references and rename. The server advertise
 
 ## Workspace indexing
 
-On `initialize`, the server walks the `rootUri` / `workspaceFolders` directories and reads every
-`.elm` file into memory, so go-to-definition, find-references, rename and workspace-symbol search
-work **before** a file is opened. Opening or editing a file (`didOpen` / `didChange`) overrides the
-on-disk copy with the editor's in-memory buffer. Indexing is best-effort — unreadable trees are
-skipped.
+On `initialize`, the server scans `rootUri` / `workspaceFolders` and loads every `.elm` file (skipping build/dependency folders such as `.git`, `target`, `node_modules`, and `elm-stuff`). Go-to-definition, find-references, rename, and workspace symbol search work even before you open a file. Once you open or edit a file in your editor, the in-memory buffer takes priority over disk.
 
 ---
 

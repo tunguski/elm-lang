@@ -70,7 +70,7 @@ instance Tea.Component Model where
 
 ### Step 2: Derive a Router in the Parent
 
-In the parent, let `Tea.MsgOf Model` synthesize the child-routing message union automatically, and derive `Tea.Router Model`:
+In the parent, let `Tea.MsgOf Model` generate the child-routing message union automatically, and derive `Tea.Router Model`:
 
 ```elm
 module Main exposing (main)

@@ -111,7 +111,7 @@ docRow slug =
 {-| The static assets the gallery only links (copied verbatim into the output). -}
 assets : List String
 assets =
-    [ "styles.css", "page.css", "docs.css", "nav.css", "site.css", "theme.js" ]
+    [ "styles.css", "page.css", "docs.css", "nav.css", "nav.js", "site.css", "theme.js" ]
 
 
 copyAsset : String -> Task
@@ -124,11 +124,12 @@ Guides group listing the rendered guide pages (only pages this build actually pr
 nav : String
 nav =
     "<nav class=\"sidebar\">"
-        ++ "<a class=\"brand\" href=\"index.html\">elm-lang</a>"
-        ++ "<div class=\"group\"><span class=\"label\">Gallery</span><a href=\"index.html\">Examples</a></div>"
-        ++ "<div class=\"group\"><span class=\"label\">Guides</span>"
+        ++ "<div class=\"sidebar-head\"><a class=\"brand\" href=\"index.html\">elm-lang</a>"
+        ++ "<span class=\"tagline\">Elm, from scratch in Java</span></div>"
+        ++ "<details class=\"group\" open><summary class=\"label\">Demos</summary><div class=\"group-links\"><a href=\"index.html\">Gallery</a></div></details>"
+        ++ "<details class=\"group\" open><summary class=\"label\">Guides</summary><div class=\"group-links\">"
         ++ String.concat (List.map navGuide guides)
-        ++ "</div>"
+        ++ "</div></details>"
         ++ "</nav>"
 
 

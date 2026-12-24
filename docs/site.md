@@ -1,12 +1,8 @@
 # Static site generation in Elm
 
-`elm gen-site <file.elm> <out-dir>` turns an Elm program into a static website. You describe the
-pages as **data** — a `site : List Site.Page` value built with the bundled `Site` library — and the
-generator renders each page to a self-contained HTML document, copies in the shared stylesheet, and
-writes a `sitemap.xml`. No HTML templating, no JavaScript: the whole site is plain Elm.
+`elm gen-site <file.elm> <out-dir>` turns an Elm program into a static website. You describe your pages as plain Elm data (`site : List Site.Page`) using the bundled `Site` library. The generator writes each page as a standalone HTML file, copies in a clean stylesheet, and generates `sitemap.xml` and `feed.xml` — with no HTML template language or JavaScript needed.
 
-This is the same library the project's own showcase site is built with (see
-[`src/main/elm/examples/ElmLang.elm`](../src/main/elm/examples/ElmLang.elm)).
+This project's own showcase site uses the same library (see [`src/main/elm/examples/ElmLang.elm`](../src/main/elm/examples/ElmLang.elm)).
 
 ## The shape of a site
 
@@ -166,12 +162,7 @@ produces a feed and an index without any extra wiring.
 
 ## Generating pages from files on disk
 
-`gen-site` is **pure**: your `site : List Page` is data, computed without touching the filesystem.
-That is ideal for a site whose structure is known in the source. When the pages should instead be
-*driven by files on disk* — one page per Markdown file in a folder, or a page assembled from files a
-JSON manifest names — reach for a **script** (`elm script`) instead. A script can read the
-filesystem with the [`Posix`](scripting.md) effects **and** render with the `Site` library (both are
-available to scripts), so you read files and write pages in the same program.
+`gen-site` is **pure**: your `site : List Page` is computed in Elm without reading files from disk. That works well when your site structure is defined in code. When you want to generate pages **from files in a folder** — such as one page per Markdown file, or pages listed in a JSON manifest — use `elm script` instead. Scripts can read files with [`Posix`](scripting.md) and render HTML with `Site` in the same program.
 
 ### A page per file in a folder
 

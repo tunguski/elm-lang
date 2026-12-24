@@ -1,12 +1,8 @@
 # Splitting large source files
 
-This is a design note, not a task list. It looks at every source file currently over **1000 lines**
-and proposes how it could be split into smaller, cohesive files. The goal is *not* to hit a line
-count — it is to cut each file along the seams that already exist in it, so that each resulting file
-has one responsibility and the boundaries between them carry real meaning. Where a file is large but
-*coherent* (one job, done in one place), the honest recommendation is to leave it alone.
+This design note reviews every source file in the repository over **1,000 lines** and records where it makes sense to split it — and where keeping it whole is the cleaner choice. The goal is clear boundaries with one responsibility per file, not splitting files arbitrarily to hit a line count.
 
-You can regenerate the list this doc is based on with the bundled script:
+You can regenerate the list of large files with the bundled script:
 
 ```bash
 elm script BigFiles            # files over 1000 lines, largest first
@@ -131,34 +127,19 @@ untouched. The risk to watch: keep `Eval.Core` free of imports from the other fi
 cycle. `runBuiltin` is the one place that may need a function passed in (to evaluate closures) rather
 than importing `Eval.App`.
 
-### `wasm/WasmCompiler.java` (~2767) — extract the islands, keep the engine 🟡 partial
+### `wasm/WasmCompiler.java` (~1831, was ~2767) — islands extracted, engine kept whole 🟡
 
-Three large parts of this file are only loosely attached to the actual compiler:
+Three self-contained parts were extracted from the linear-memory WASM compiler:
 
-- **`WasmPrelude`** ✅ — the `WASM_PRELUDE` Elm-source string and the `PRELUDE_NAMES` map (~320 lines
-  of data) now live in `wasm/WasmPrelude.java`. *Why:* it is data, not logic; it changes when we add a
-  stdlib function, a different cadence from changing codegen.
-- **`WasmStringRuntime`** ⬜ — the hand-assembled native functions `stringRuntime()` and their entry
-  builders (`strToListEntry`, `strReverseEntry`, `strConcatEntry`, …, ~900 lines) **remain**. *Why
-  extract:* raw-bytecode emitters that depend only on the encoding helpers (`leb`/`sleb`/`entry`) — the
-  file's most self-contained island and the part least related to compiling Elm ASTs. The next cut here.
-- **`WasmEncoding`** ✅ (shared — see cross-cutting note) — `leb`/`sleb`/`section`/`name`/`nameSection`
-  now in `wasm/WasmEncoding.java`, shared with `WasmGc`.
+- **`WasmPrelude`** ✅ — the `WASM_PRELUDE` Elm source and prelude helpers (~320 lines of data) now live in `wasm/WasmPrelude.java`.
+- **`WasmNativeFns`** ✅ — the hand-assembled native runtime functions (string, closure apply, and record helpers) now live in `wasm/WasmNativeFns.java`.
+- **`WasmEncoding`** ✅ — shared LEB128 and WASM section encoders now live in `wasm/WasmEncoding.java`, shared with `WasmGc`.
 
-What stays in `WasmCompiler`: the `FunctionGen` inner class (≈769–1918) — the expression→bytecode
-compiler — together with `compileModules`/`assemble` and the lambda-lifting pass. `FunctionGen` is a
-mutually-recursive web over the shared `funcs`/`ctorTag`/`nodeTypes` maps (`intExpr` ↔ `intApp` ↔
-`intCase` ↔ `tailExpr`); cutting inside it would scatter that web. It could become its own
-top-level package-private `FunctionGen.java`, but its halves should not be split further.
+The remaining `FunctionGen` inner class (expression-to-bytecode compilation plus lambda lifting) stays together because its methods call each other recursively over shared compiler tables.
 
-### `wasm/WasmGc.java` (~2440) — lift out the type registry 🟡 partial
+### `wasm/WasmGc.java` (~2105, was ~2440) — type registry extracted, engine kept whole 🟡
 
-The WasmGC backend's natural seam is the **`Tuples`** inner class (≈812–1105): the struct/type
-registry that assigns stable indices to every cons/tuple/record/closure shape. It is a cohesive
-data structure with its own helpers and no dependency on codegen — a clean `WasmGcTypes.java`. ⬜
-**remains.** The `StructDef`/`W` type model (≈140–178) goes with it. The `Gen` inner class is the
-codegen engine and, like `FunctionGen`, stays whole. The `leb`/`sleb`/`section`/`name` helpers ✅ have
-already moved to the shared `WasmEncoding`.
+The shared binary helpers moved to `WasmEncoding` ✅, and the `Tuples` / `StructDef` / `W` type registry moved to `wasm/WasmGcTypes.java` ✅. The `Gen` inner class (the codegen engine) stays whole as a single recursive unit.
 
 ### `interp/Prelude.java` (~967, under threshold) — the cleanest split of all ✅
 

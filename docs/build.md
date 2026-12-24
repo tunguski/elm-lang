@@ -1,12 +1,8 @@
 # The build tool (`elm build`)
 
-`elm build [phase]` runs a build that is **described in Elm**. The design borrows Maven's shape — a
-declarative project and a fixed lifecycle of phases — but the extension mechanism is just ordinary
-Elm functions, not a plugin system. A single file can describe a whole **multi-module** build.
+`elm build [phase]` runs a build **written in Elm**. It follows Maven's model — a declarative project and a fixed list of phases — but custom build steps are ordinary Elm functions instead of plugins. One file can describe an entire **multi-module** build.
 
-> Status: this is a **foundation**. The lifecycle, the declarative model, the planner and a runner
-> that performs the core task kinds are in place; richer dependency resolution and a larger built-in
-> task catalogue are intended to grow on top of it.
+> Status: the lifecycle, declarative project model, planner, and core tasks are ready to use; richer dependency resolution and additional built-in tasks can be added over time.
 
 ## How it works
 
@@ -38,16 +34,12 @@ elm build --init       # scaffold a starter build.elm
 elm build install -f packages.build.elm   # a non-default build file
 ```
 
-The runner loads `project`, asks the library for the plan, and executes it:
+The runner loads `project`, builds the execution plan, and runs each step:
 
-1. **Plan** — `Build.plan <phase> project` purely expands the project into an ordered list of steps
-   (phase → module → goal → tasks). Because it is pure, the plan is fully testable and could drive a
-   dry run without touching anything.
-2. **Execute** — each step's tasks run in order; the build stops at the first failure (fail-fast),
-   returning that task's exit code.
+1. **Plan** — `Build.plan <phase> project` turns the project into an ordered list of steps (`phase` → `module` → `goal` → `tasks`). Because planning is pure Elm, you can inspect or unit-test the plan without touching disk.
+2. **Execute** — tasks run in order and stop at the first failure, returning that task's exit code.
 
-Relative paths in a build resolve against the **build file's directory** (like Maven resolving
-against the `pom.xml` directory), so a build behaves the same wherever you invoke it from.
+Relative paths resolve against the **build file's directory** (just like Maven uses the directory containing `pom.xml`), so the build works the same no matter which directory you run it from.
 
 ## The lifecycle
 
@@ -127,10 +119,7 @@ Because a goal is plain Elm, you can compute its tasks however you like — bran
 map over `m.sources`, generate files, shell out. That is the whole "custom function" story: no
 plugin packaging, just functions.
 
-Together these are enough to drive a **static-site build** entirely from `build.elm`: `compile JS`
-emits a live demo page per module, `markdown` turns guides into page bodies, and `script` runs a
-gallery generator written with the [Site library](site.html) to lay out the index — the same
-pipeline the project's own showcase site uses, with no Java glue.
+Together, these tasks are enough to build a complete **static site** from `build.elm`: `compile JS` emits live demo pages, `markdown` converts guides to HTML fragments, and `script` runs a layout script built with the [Site library](site.md).
 
 ## A multi-module build
 

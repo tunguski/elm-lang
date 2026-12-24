@@ -76,9 +76,9 @@ build dir =
                                 docs =
                                     List.filterMap docOf rows
                             in
-                            -- The stylesheets and gallery.js are static resources the Java side copies
+                            -- The stylesheets and scripts are static resources the Java side copies
                             -- in; we only write the HTML pages here.
-                            writeFile (dir ++ "/index.html") (render (indexPage rows)) <|
+                            writeFile (dir ++ "/index.html") (indexPageHtml nav rows) <|
                                 writeWrappers dir nav examples <|
                                     writeDocs dir nav docs <|
                                         print ("Generated the gallery (" ++ String.fromInt (List.length examples) ++ " examples, " ++ String.fromInt (List.length docs) ++ " docs) in " ++ dir) done
@@ -221,69 +221,124 @@ docPageHtml nav title body =
 -- INDEX PAGE --------------------------------------------------------------
 
 
-indexPage : List Row -> Page
-indexPage rows =
+indexPageHtml : String -> List Row -> String
+indexPageHtml nav rows =
     let
         examples =
             List.filterMap exampleOf rows
+
+        grouped =
+            groupByCategory examples
+
+        sections =
+            String.concat (List.map categorySectionHtml grouped)
     in
-    page "index.html"
-        "elm-lang — example gallery"
-        ([ raw """<link rel="stylesheet" href="styles.css">"""
-         , raw (hero rows)
-         ]
-            ++ List.map categorySection (groupByCategory examples)
-            ++ [ raw footer, raw """<script src="theme.js"></script>""" ]
-        )
+    """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>elm-lang — example gallery</title>
+<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="nav.css">
+</head><body>
+<div class="layout">%NAV%
+<main class="gallery-main">
+%HERO%
+%CATNAV%
+%SECTIONS%
+%FOOTER%
+</main>
+</div>
+<script src="nav.js"></script>
+<script src="theme.js"></script>
+</body></html>
+"""
+        |> String.replace "%NAV%" nav
+        |> String.replace "%HERO%" (hero rows)
+        |> String.replace "%CATNAV%" (categoryNav grouped)
+        |> String.replace "%SECTIONS%" sections
+        |> String.replace "%FOOTER%" footer
 
 
-{-| The hero header: title, blurb, and a stats line linking the auxiliary pages and docs. -}
+{-| The hero header: title, clear summary, live-count badge, and quick links to featured demos and key guides. -}
 hero : List Row -> String
 hero rows =
     let
         ( live, total ) =
             statOf rows
 
-        links =
-            String.concat (List.filterMap auxLink rows ++ List.filterMap docLink rows)
+        featured =
+            String.concat (List.filterMap auxChip rows ++ List.filterMap keyDocChip rows)
     in
-    """<header class="hero"><h1>elm-lang</h1>
-<p>A from-scratch Elm implementation in Java — a Truffle JIT interpreter, a bytecode VM, and a compiler to JavaScript. Every example below is the <strong>JavaScript-compiled</strong> output running live in your browser; the multi-module Playground games and a couple of GPU-bound programs fall back to a server-side-rendered initial frame. This page is generated from Elm by the Site library.</p>
-<p class="stats">%LIVE% of %TOTAL% examples run as live compiled JavaScript · %LINKS%<a href="https://github.com/tunguski/elm-lang">source on GitHub</a></p></header>"""
+    """<header class="hero">
+<h1>elm-lang</h1>
+<p class="lead">A from-scratch Elm toolchain written in Java: a Truffle JIT interpreter, a bytecode VM, and compilers to JavaScript, TypeScript, and WebAssembly. Every example below is compiled to JavaScript and runs live in your browser.</p>
+<p class="stats"><span class="stat-pill">%LIVE% of %TOTAL% examples run as live compiled JavaScript</span></p>
+<div class="quick-links">%FEATURED%<a class="chip chip-ghost" href="https://github.com/tunguski/elm-lang">Source on GitHub &#8599;</a></div>
+</header>"""
         |> String.replace "%LIVE%" (String.fromInt live)
         |> String.replace "%TOTAL%" (String.fromInt total)
-        |> String.replace "%LINKS%" links
+        |> String.replace "%FEATURED%" featured
 
 
-auxLink : Row -> Maybe String
-auxLink row =
+auxChip : Row -> Maybe String
+auxChip row =
     case row of
         Aux href label ->
-            Just (linkChip href label)
+            Just (quickChip "chip" href label)
 
         _ ->
             Nothing
 
 
-docLink : Row -> Maybe String
-docLink row =
+keyDocChip : Row -> Maybe String
+keyDocChip row =
     case row of
         Doc href label ->
-            if String.startsWith "ext-" href then
-                Nothing
+            if href == "elm-language.html" then
+                Just (quickChip "chip chip-doc" href "Elm Language Guide")
+
+            else if href == "extensions.html" then
+                Just (quickChip "chip chip-doc" href "Extensions Guide")
 
             else
-                Just (linkChip href label)
+                Nothing
 
         _ ->
             Nothing
 
 
-linkChip : String -> String -> String
-linkChip href label =
-    """<a href="%HREF%">%LABEL% &#8594;</a> · """
+quickChip : String -> String -> String -> String
+quickChip cls href label =
+    """<a class="%CLS%" href="%HREF%">%LABEL%</a>"""
+        |> String.replace "%CLS%" cls
         |> String.replace "%HREF%" (escapeHtml href)
         |> String.replace "%LABEL%" (escapeHtml label)
+
+
+categoryNav : List ( String, List Example ) -> String
+categoryNav grouped =
+    case grouped of
+        [] ->
+            ""
+
+        _ ->
+            """<nav class="cat-nav" aria-label="Example categories">%ITEMS%</nav>"""
+                |> String.replace "%ITEMS%"
+                    (String.concat
+                        (List.map
+                            (\( catName, _ ) ->
+                                """<a href="#%ID%">%NAME%</a>"""
+                                    |> String.replace "%ID%" (catId catName)
+                                    |> String.replace "%NAME%" (escapeHtml catName)
+                            )
+                            grouped
+                        )
+                    )
+
+
+catId : String -> String
+catId name =
+    "cat-" ++ String.replace " " "-" (String.toLower name)
 
 
 statOf : List Row -> ( Int, Int )
@@ -300,13 +355,12 @@ statOf rows =
 
 
 {-| One category as a titled grid of cards. -}
-categorySection : ( String, List Example ) -> Block
-categorySection ( category, es ) =
-    raw
-        ("""<section class="cat"><h2>%CAT%</h2><div class="grid">%CARDS%</div></section>"""
-            |> String.replace "%CAT%" (escapeHtml category)
-            |> String.replace "%CARDS%" (String.concat (List.map card es))
-        )
+categorySectionHtml : ( String, List Example ) -> String
+categorySectionHtml ( category, es ) =
+    """<section class="cat" id="%ID%"><h2>%CAT%</h2><div class="grid">%CARDS%</div></section>"""
+        |> String.replace "%ID%" (catId category)
+        |> String.replace "%CAT%" (escapeHtml category)
+        |> String.replace "%CARDS%" (String.concat (List.map card es))
 
 
 {-| A card linking its wrapper page, with a live demo thumbnail and a method badge; the lowercased

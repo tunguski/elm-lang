@@ -2,7 +2,7 @@
 
 > Requires `"extensions": ["generics"]` in `elm.json` or `--ext=generics`. See [Extensions Overview](extensions.md).
 
-`Json.Codec` and `Json.Builder` generate **bidirectional** JSON encoders and decoders for records and custom types — and let you customize individual fields or union formats without falling back to hand-written `Json.Decode` / `Json.Encode` boilerplate.
+`Json.Codec` and `Json.Builder` generate **matching JSON encoders and decoders** for records and custom types. You can rename keys, set defaults, omit fields, or customize union formats without writing `Json.Decode` and `Json.Encode` by hand.
 
 ---
 
@@ -98,12 +98,12 @@ All standard types work automatically inside `derive`, and are also available as
 
 | Function | Signature | Purpose |
 | --- | --- | --- |
-| `JC.custom` | `(a -> E.Value) -> D.Decoder a -> Codec a` | Wrap any hand-written encoder + decoder |
-| `JC.bimap` | `(b -> a) -> (a -> b) -> Codec a -> Codec b` | Adapt a codec with a lossless conversion (e.g. opaque ID wrapper) |
-| `JC.andThenMap` | `(b -> a) -> (a -> Result String b) -> Codec a -> Codec b` | Adapt a codec with fallible validation during decode |
-| `JC.lazy` | `(() -> Codec a) -> Codec a` | Tie the knot for mutually recursive codecs |
-| `JC.encode` / `JC.encodeString` | `Codec a -> a -> E.Value` / `Int -> Codec a -> a -> String` | Run a `Codec` encoder |
-| `JC.decoder` / `JC.decodeString` / `JC.decodeValue` | Run a `Codec` decoder | |
+| `JC.custom` | `(a -> E.Value) -> D.Decoder a -> Codec a` | Wrap any hand-written encoder and decoder |
+| `JC.bimap` | `(b -> a) -> (a -> b) -> Codec a -> Codec b` | Adapt a codec with a two-way conversion (such as an opaque ID wrapper) |
+| `JC.andThenMap` | `(b -> a) -> (a -> Result String b) -> Codec a -> Codec b` | Adapt a codec with validation that can return an error during decode |
+| `JC.lazy` | `(() -> Codec a) -> Codec a` | Delay evaluation for mutually recursive codecs |
+| `JC.encode` / `JC.encodeString` | `Codec a -> a -> E.Value` / `Int -> Codec a -> a -> String` | Encode a value to JSON |
+| `JC.decoder` / `JC.decodeString` / `JC.decodeValue` | `Codec a -> D.Decoder a` / `String -> Result D.Error a` | Decode JSON back to an Elm value |
 
 ---
 

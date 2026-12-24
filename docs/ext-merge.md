@@ -187,4 +187,4 @@ If you add a 12th metric field to `Snapshot`, both `summarizeRun` and `averageAc
 ## See Also
 
 - [Record Defaults](ext-defaults.md) — pair `Default.value` with `Merge.mergeAll`.
-- [Generic Test Fuzzers](ext-fuzz.md) — test that your `mergeStyle` satisfies monoid identity and associativity laws with 100 generated inputs.
+- [Generic Test Fuzzers](ext-fuzz.md) — test that your `mergeStyle` works consistently with `emptyStyle` and repeated merges across 100 generated inputs.
